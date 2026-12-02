@@ -28,6 +28,19 @@ workers; every replica schedules them, which is harmless.
 container image or the server changes, and shifts by an hour twice a year where the zone has
 daylight saving time.
 
+A cron pattern or a zone that cannot run fails the boot, before any Redis call, with the sweep, the
+field and the value:
+
+```
+sweep "token-cleanup" has an invalid cron pattern: cron "not a cron" (Invalid characters, got value: a).
+sweep "token-cleanup" has an unknown time zone: tz "Mars/Phobos" is not an IANA zone (for example "UTC" or "Europe/Warsaw").
+```
+
+The pattern is checked by BullMQ's own cron parser (five fields, or six with seconds), so what boots
+is what the scheduler accepts. A pattern that parses but never fires (30 February) is refused too.
+A configuration error never goes through the Redis retry loop: that loop is for a Redis that does not
+answer, and the "Redis did not answer at boot" warning appears only then.
+
 ## Renamed and deleted sweeps
 
 The name is the scheduler's id. At boot the sweeps queue is reconciled: schedulers that no sweep
