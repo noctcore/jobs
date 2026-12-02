@@ -26,7 +26,7 @@ builds, so it matches the current API.
    ```
 
    Peers: `@nestjs/common` and `@nestjs/core` 11 or 12, `bullmq` 6.3 or later (below 7),
-   `ioredis` 5 or 6. Node 22 or later. Redis must run with `maxmemory-policy noeviction`, as BullMQ
+   `ioredis` 5 (below 6). Node 22 or later. Redis must run with `maxmemory-policy noeviction`, as BullMQ
    requires.
 
 2. **Define the queue**, its policy and its typed jobs, in a file both producers and workers
