@@ -30,7 +30,6 @@ import {
   type SweepMetadata,
 } from './decorators';
 import { now } from './clock';
-import { toMilliseconds } from './duration';
 import { HOST_BINDING, JobHost } from './job-host';
 import { JobQueue } from './job-queue';
 import { runJob } from './job-runner';
@@ -45,6 +44,7 @@ import {
   type QueueDefinition,
 } from './policy';
 import { parseRedisUrl, redactRedisUrl } from './redis-url';
+import { toRepeatOptions } from './sweep-schedule';
 
 /**
  * The process-wide part of the package: the producer connection, one
@@ -190,11 +190,19 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
   async onApplicationBootstrap(): Promise<void> {
     const runWorkers = this.options.workers ?? true;
 
-    if (runWorkers) {
-      for (const wrapper of this.discovery.getProviders()) this.startWorkerFor(wrapper);
-    }
+    try {
+      if (runWorkers) {
+        for (const wrapper of this.discovery.getProviders()) this.startWorkerFor(wrapper);
+      }
 
-    await this.scheduleSweeps(runWorkers);
+      await this.scheduleSweeps(runWorkers);
+    } catch (error) {
+      // A configuration error (a bad cron pattern, a duplicate sweep) fails the
+      // boot; the workers and connections it already opened must not outlive it.
+      await this.close();
+
+      throw error;
+    }
   }
 
   /** Nest's own shutdown hooks, for apps that do not use the shutdown helper. */
@@ -414,22 +422,6 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     return found;
   }
 
-  private repeatOptions(
-    metadata: SweepMetadata,
-  ): { pattern: string; tz: string } | { every: number } {
-    const { schedule, name } = metadata;
-
-    if (schedule.every !== undefined) {
-      return { every: toMilliseconds(schedule.every, `sweep "${name}" every`) };
-    }
-
-    if (schedule.cron.trim() === '' || schedule.tz.trim() === '') {
-      throw new TypeError(`sweep "${name}" needs both a cron pattern and a time zone.`);
-    }
-
-    return { pattern: schedule.cron, tz: schedule.tz };
-  }
-
   /**
    * Upserts one BullMQ job scheduler per sweep and removes every other
    * scheduler on the sweeps queue.
@@ -449,7 +441,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
 
     for (const sweep of sweeps) {
       assertName(sweep.metadata.name, 'sweep name');
-      this.repeatOptions(sweep.metadata);
+      toRepeatOptions(sweep.metadata.name, sweep.metadata.schedule);
 
       const other = byName.get(sweep.metadata.name);
 
@@ -538,10 +530,14 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     sweeps: ReadonlyMap<string, DiscoveredSweep>,
   ): Promise<void> {
     for (const sweep of sweeps.values()) {
-      await queue.bull.upsertJobScheduler(sweep.metadata.name, this.repeatOptions(sweep.metadata), {
-        name: sweep.metadata.name,
-        data: {},
-      });
+      await queue.bull.upsertJobScheduler(
+        sweep.metadata.name,
+        toRepeatOptions(sweep.metadata.name, sweep.metadata.schedule),
+        {
+          name: sweep.metadata.name,
+          data: {},
+        },
+      );
     }
 
     let removed: string[] = [];
