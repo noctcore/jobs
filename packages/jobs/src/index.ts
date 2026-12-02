@@ -64,8 +64,13 @@ export {
 export { parseRedisUrl, redactRedisUrl } from './redis-url';
 export {
   DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS,
+  describeConnection,
   producerConnectionOptions,
+  resolveConnection,
   workerConnectionOptions,
+  type PemInput,
+  type RedisConnectionOptions,
+  type RedisTlsOptions,
 } from './connections';
 export {
   prometheusMetrics,

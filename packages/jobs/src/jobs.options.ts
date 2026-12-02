@@ -1,5 +1,6 @@
 import type { InjectionToken, ModuleMetadata } from '@nestjs/common';
 
+import type { RedisConnectionOptions } from './connections';
 import type { JobContextHook } from './job-context';
 import type { JobsTelemetry } from './telemetry';
 
@@ -13,6 +14,13 @@ export interface JobsModuleOptions {
    * for TLS. Every connection is built from all of it.
    */
   readonly redisUrl: string;
+  /**
+   * Connection settings a URL cannot carry, applied on top of `redisUrl`
+   * (which stays the source of host, port, credentials and db): TLS with a
+   * private CA, a client certificate or a server name. Sentinel and Cluster
+   * are not supported and are refused at boot.
+   */
+  readonly connection?: RedisConnectionOptions;
   /** BullMQ's key prefix. Defaults to BullMQ's own (`bull`). */
   readonly prefix?: string;
   /**

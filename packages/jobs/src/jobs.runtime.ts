@@ -20,6 +20,8 @@ import {
   DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS,
   closeRedisClient,
   createProducerConnection,
+  describeConnection,
+  resolveConnection,
   workerConnectionOptions,
   type RedisCloseOutcome,
 } from './connections';
@@ -43,7 +45,7 @@ import {
   type Pace,
   type QueueDefinition,
 } from './policy';
-import { parseRedisUrl, redactRedisUrl } from './redis-url';
+import { redactRedisUrl } from './redis-url';
 import { toRepeatOptions } from './sweep-schedule';
 
 /**
@@ -116,7 +118,13 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(ModuleRef) private readonly moduleRef: ModuleRef,
   ) {
-    this.baseConnection = parseRedisUrl(options.redisUrl);
+    this.baseConnection = resolveConnection(options.redisUrl, options.connection);
+
+    if (options.connection?.tls?.rejectUnauthorized === false) {
+      this.logger.warn(
+        'connection.tls.rejectUnauthorized is false: the Redis server certificate is not checked',
+      );
+    }
 
     this.commandTimeoutMs =
       options.producer?.commandTimeoutMs ?? DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS;
@@ -131,6 +139,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
 
       this.logger.warn('Producer connection to Redis lost; enqueues fail until it is back', {
         redis: redactRedisUrl(options.redisUrl),
+        connection: describeConnection(this.baseConnection),
         error: error.message,
       });
     });
