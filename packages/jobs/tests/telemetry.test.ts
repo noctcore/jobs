@@ -43,7 +43,8 @@ function fakeProm(): { prom: PromClientLike; metrics: Recorded[] } {
 describe('prometheusMetrics', () => {
   it('registers four metrics under the prefix and records with string labels', () => {
     const { prom, metrics } = fakeProm();
-    const m = prometheusMetrics(prom, { prefix: 'app_', registers: ['r'] });
+    const registry = { name: 'r' };
+    const m = prometheusMetrics(prom, { prefix: 'app_', registers: [registry] });
 
     expect(metrics.map((x) => x.name)).toEqual([
       'app_job_duration_seconds',
@@ -52,7 +53,7 @@ describe('prometheusMetrics', () => {
       'app_sweep_last_success_timestamp_seconds',
     ]);
 
-    expect(metrics[0]?.config['registers']).toEqual(['r']);
+    expect(metrics[0]?.config['registers']).toEqual([registry]);
 
     m.jobAttempt?.({ queue: 'q', job: 'j', ok: false }, 1.5);
     m.jobFailed?.({ queue: 'q', job: 'j', final: true });

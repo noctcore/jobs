@@ -14,11 +14,6 @@ only the parts it calls, so installing this package never installs a vendor SDK.
 
 Pass it as `JobsModule.forRoot({ redisUrl, telemetry })`.
 
-:::note
-In 0.1.0, `PromClientLike` types `registers` more loosely than prom-client 15 does, so passing the
-module needs the cast shown above. The adapter works as is; only the type is affected.
-:::
-
 ## Metrics
 
 `prometheusMetrics(promClient, { prefix?, registers?, buckets? })` registers:
