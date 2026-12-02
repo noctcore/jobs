@@ -38,6 +38,7 @@ Worker
 dedupe
 dedupeId
 defineQueue
+describeConnection
 expo
 fatal
 fixed
@@ -51,6 +52,7 @@ producerConnectionOptions
 prometheusMetrics
 queueToken
 redactRedisUrl
+resolveConnection
 sentryReporter
 shutdownGracefully
 workerConnectionOptions
@@ -80,6 +82,7 @@ DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS [const]: 3000
 DEFAULT_SHUTDOWN_DEADLINE_MS [const]: 25000
 DEFAULT_SWEEPS_QUEUE [const]: "jobs-sweeps"
 defineQueue [function]: <Jobs extends Record<keyof Jobs, object>>(name: string, policy: QueuePolicy) => QueueDefinition<Jobs>
+describeConnection [function]: (options: RedisOptions) => Record<string, unknown>
 DrainResult [interface]
     readonly abandoned: readonly string[]
     readonly drained: readonly string[]
@@ -169,6 +172,7 @@ JobsModuleAsyncOptions [interface]
     readonly inject?: InjectionToken[]
     readonly useFactory: (...dependencies: never[]) => JobsModuleOptions | Promise<JobsModuleOptions>
 JobsModuleOptions [interface]
+    readonly connection?: RedisConnectionOptions
     readonly context?: JobContextHook
     readonly prefix?: string
     readonly producer?: { /** * Bound on one Redis command and on one whole `add()`, in milliseconds. * Defaults to 3000. While an outage is known, `add()` refuses at once. */ readonly commandTimeoutMs?: number; }
@@ -209,7 +213,6 @@ JobsRuntime [class]
     private readonly reflector
     private readonly scanner
     private readonly workers
-    private repeatOptions
     private resolveLimiter
     private runSweep
     private scheduleSweeps
@@ -242,6 +245,7 @@ PaceFactory [interface]
     readonly useFactory: (...dependencies: never[]) => Pace
 paceFrom [function]: <const Tokens extends readonly InjectionToken[]>(source: { readonly inject: Tokens; readonly useFactory: (...dependencies: never[]) => Pace; }) => PaceFactory
 parseRedisUrl [function]: (url: string) => RedisOptions
+PemInput [type] = string | Buffer | readonly (string | Buffer)[]
 producerConnectionOptions [function]: (base: RedisOptions, commandTimeoutMs: number) => RedisOptions
 PromClientLike [interface]
     readonly Counter: new (config: PromConfig) => PromMetric
@@ -251,7 +255,7 @@ prometheusMetrics [function]: (prom: PromClientLike, options?: PrometheusMetrics
 PrometheusMetricsOptions [interface]
     readonly buckets?: number[]
     readonly prefix?: string
-    readonly registers?: unknown[]
+    readonly registers?: readonly object[]
 QueueDefinition [interface]<Jobs extends object = JobMap>
     readonly [jobsType]?: Jobs
     readonly name: string
@@ -266,6 +270,16 @@ QueuePause [class]
 QueuePolicy [type] = (RetryingPolicy | SingleAttemptPolicy) & { readonly keep: RetentionPolicy; /** Jobs one worker process runs at once. A whole number of at least 1. */ readonly concurrency: number; /** Optional rate limit for the queue as a whole. */ readonly pace?: Pace | PaceFactory; }
 queueToken [function]: (definition: Pick<QueueDefinition, "name">) => string
 redactRedisUrl [function]: (url: string) => string
+RedisConnectionOptions [interface]
+    readonly tls?: RedisTlsOptions
+RedisTlsOptions [interface]
+    readonly ca?: PemInput
+    readonly cert?: PemInput
+    readonly key?: PemInput
+    readonly passphrase?: string
+    readonly rejectUnauthorized?: boolean
+    readonly servername?: string
+resolveConnection [function]: (redisUrl: string, connection?: RedisConnectionOptions) => RedisOptions
 ResolvedPolicy [interface]
     readonly attempts: number
     readonly concurrency: number
@@ -322,7 +336,7 @@ PromConfig [interface]
     help: string
     labelNames: string[]
     name: string
-    registers?: unknown[]
+    registers?: never[]
 PromGauge [interface]
     set(labels: Record<string, string>, value: number): void
 PromHistogram [interface]
