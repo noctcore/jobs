@@ -29,6 +29,7 @@ test('a welcome job sends one welcome mail', async () => {
     attempt: 1,
     maxAttempts: 5,
     context: {},
+    signal: new AbortController().signal,
     raw: {} as Job,
   };
 

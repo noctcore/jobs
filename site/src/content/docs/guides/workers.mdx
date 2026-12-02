@@ -27,6 +27,7 @@ narrows `job.data` to that job's payload.
 | `id`, `queue` | BullMQ's job id and the queue name |
 | `attempt`, `maxAttempts` | This attempt, counting from 1, and the policy's attempts |
 | `context` | The fields the producer's [context hook](/jobs/guides/telemetry/#job-context) captured |
+| `signal` | Aborts at the queue's `timeout` or at shutdown's drain timeout; pass it on, see [Timeouts and cancellation](/jobs/guides/timeouts/) |
 | `raw` | The BullMQ `Job`, for what this view does not carry (progress, logs) |
 
 Return a value to store it as the job's result. The runtime wraps each attempt in the job's context
@@ -34,9 +35,21 @@ and a span, records its duration and failures, and decides once whether a failur
 
 ## Final failures
 
-`onFinalFailure(job, error)` runs once, when the job fails for good: its last attempt threw, or the
-error was fatal. It is the place for a per-queue alert or a compensating write. An error thrown in
-it is logged and ignored; it never changes the job's outcome.
+`onFinalFailure(job, error)` runs once, when the job fails for good. That is one of:
+
+- its last attempt threw;
+- its last attempt ran past the queue's `timeout` (the error is a `JobTimeoutError`);
+- the error was fatal (`fatal()`, `UnrecoverableError`, or `classify()` returned `'fatal'`);
+- it stalled more often than BullMQ allows: its worker died or lost the job's lock mid-run, and
+  BullMQ failed it when the next worker fetched it (the error's message is
+  `job stalled more than allowable limit`). `handle()` did not run for that attempt, and
+  `job.signal` is already aborted.
+
+It is the place for a per-queue alert or a compensating write. An error thrown in it is logged and
+ignored; it never changes the job's outcome.
+
+A job handed back at shutdown is not a failure and does not reach it. A stall that BullMQ retries
+is not a final failure either: it is counted by `jobStalled` and logged.
 
 The metric, the error reporter and `onFinalFailure` all use the same decision, so they always agree.
 A retry that a later attempt may absorb is logged and counted, never reported: a transient failure

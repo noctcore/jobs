@@ -99,6 +99,7 @@ export default defineConfig({
             { label: 'Queues and policies', link: '/guides/queues-and-policies/' },
             { label: 'Dedupe', link: '/guides/dedupe/' },
             { label: 'Workers and JobHost', link: '/guides/workers/' },
+            { label: 'Timeouts and cancellation', link: '/guides/timeouts/' },
             { label: 'Sweeps', link: '/guides/sweeps/' },
             { label: 'Fail-fast enqueue and connections', link: '/guides/connections/' },
             { label: 'Graceful shutdown', link: '/guides/shutdown/' },

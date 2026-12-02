@@ -12,8 +12,8 @@ producers and workers both import, so the two sides cannot disagree about a job'
 
 <Code code={queue.trimEnd()} lang="ts" title="mail.queue.ts" />
 
-A queue registered with BullMQ's defaults gets one attempt, no backoff, and keeps every finished
-job forever. Every one of those is a required field here.
+A queue registered with BullMQ's defaults gets one attempt, no backoff, no time limit, and keeps
+every finished job forever. Every one of those is a required field here.
 
 ## Attempts and backoff
 
@@ -35,6 +35,28 @@ attempts: 'once'
 What does not compile: `attempts: 50`, `attempts: someNumber`, retries without a backoff,
 `{ type: 'exponential', delay: 1000 }` written by hand. The same rules are checked at runtime for
 callers without types, and `defineQueue` throws at boot.
+
+## Timeout
+
+```ts
+timeout: Duration // at most MAX_JOB_TIMEOUT ('24h')
+```
+
+How long one attempt may run. Past it the job's `signal` aborts, the worker slot is freed, and the
+attempt fails with a `JobTimeoutError` that is retried per the policy like any other failure. Work
+that is long on purpose writes a long timeout; `timeout: MAX_JOB_TIMEOUT` is the documented way to
+ask for the ceiling of one day.
+
+A policy without `timeout` does not compile, and neither does a timeout without a unit such as
+`'30 seconds'`. A missing timeout, or one above the ceiling, also throws at boot. How to write a
+handler that stops at the abort, and what happens to one that does not:
+[Timeouts and cancellation](/jobs/guides/timeouts/).
+
+:::note[Upgrading from 0.1]
+`timeout` became required in 0.2. Add it to every `defineQueue` policy: the longest time a healthy
+attempt can take, with room. Until you know, `timeout: MAX_JOB_TIMEOUT` keeps the old unbounded
+behaviour closest while still freeing a slot after a day.
+:::
 
 ## Retention
 
