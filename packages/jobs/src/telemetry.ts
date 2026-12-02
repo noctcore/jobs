@@ -3,7 +3,8 @@
  * hard dependency on any vendor SDK.
  *
  * - `JobsMetrics`: per-attempt duration, failures split into retryable and
- *   final, and the two sweep signals (a failure counter and a last-success
+ *   final and labelled with why (an error, a timeout, a stall), stalls, and
+ *   the two sweep signals (a failure counter and a last-success
  *   timestamp). `prometheusMetrics(promClient)` builds one on prom-client.
  * - `JobsTracing`: carries the producer's trace into the worker and wraps each
  *   attempt in a span. `openTelemetryTracing(api)` builds one on
@@ -22,14 +23,27 @@ export interface JobLabels {
   readonly job: string;
 }
 
+/**
+ * Why an attempt or a tick failed: the handler threw (`error`), it ran past
+ * its timeout (`timeout`), or its worker died or lost the lock too often and
+ * BullMQ failed it (`stalled`). The union may grow in a minor release.
+ */
+export type FailureReason = 'error' | 'timeout' | 'stalled';
+
 /** Counters and gauges the runtime records. Every method is optional. */
 export interface JobsMetrics {
   /** One attempt ended: it returned (`ok`) or threw. */
   jobAttempt?(labels: JobLabels & { readonly ok: boolean }, seconds: number): void;
-  /** One attempt threw. `final` means BullMQ is done with the job (it is in the failed set). */
-  jobFailed?(labels: JobLabels & { readonly final: boolean }): void;
-  /** A sweep tick threw. */
-  sweepFailed?(sweep: string): void;
+  /** One attempt failed. `final` means BullMQ is done with the job (it is in the failed set). */
+  jobFailed?(labels: JobLabels & { readonly final: boolean; readonly reason: FailureReason }): void;
+  /**
+   * BullMQ found a job of this worker's queue stalled (its worker died or
+   * lost the lock mid-run) and put it back in the queue. Past
+   * `maxStalledCount` the next fetch fails it, recorded by `jobFailed`.
+   */
+  jobStalled?(labels: JobLabels): void;
+  /** A sweep tick threw or ran past its timeout. */
+  sweepFailed?(sweep: string, reason: Exclude<FailureReason, 'stalled'>): void;
   /** A sweep tick finished. Alert on the time since the last one, not on failures alone. */
   sweepSucceeded?(sweep: string, at: Date): void;
 }
@@ -127,9 +141,12 @@ export const DEFAULT_DURATION_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30
  * to register a metric name twice.
  *
  * - `<prefix>job_duration_seconds{queue,job,ok}`: one observation per attempt.
- * - `<prefix>job_failures_total{queue,job,final}`: `final="false"` is a retry
- *   (watch the rate), `final="true"` is a job in the dead-letter set (page).
- * - `<prefix>sweep_failures_total{sweep}`
+ * - `<prefix>job_failures_total{queue,job,final,reason}`: `final="false"` is
+ *   a retry (watch the rate), `final="true"` is a job in the dead-letter set
+ *   (page). `reason` is `error`, `timeout` or `stalled`.
+ * - `<prefix>job_stalls_total{queue,job}`: jobs BullMQ found stalled and put
+ *   back; a steady rate means workers die or block the event loop mid-job.
+ * - `<prefix>sweep_failures_total{sweep,reason}`
  * - `<prefix>sweep_last_success_timestamp_seconds{sweep}`: alert on
  *   `time() - max by (sweep) (...)`. `max`, because only the replica that ran
  *   a tick moves its own series.
@@ -153,15 +170,22 @@ export function prometheusMetrics(
 
   const failures = new prom.Counter({
     name: `${prefix}job_failures_total`,
-    help: 'Job attempts that threw, by queue, job name and whether it was the final attempt',
-    labelNames: ['queue', 'job', 'final'],
+    help: 'Job attempts that failed, by queue, job name, whether it was the final attempt and why (error, timeout, stalled)',
+    labelNames: ['queue', 'job', 'final', 'reason'],
+    ...registers,
+  });
+
+  const stalls = new prom.Counter({
+    name: `${prefix}job_stalls_total`,
+    help: 'Jobs found stalled (worker died or lost the lock mid-run) and put back in the queue, by queue and job name',
+    labelNames: ['queue', 'job'],
     ...registers,
   });
 
   const sweepFailures = new prom.Counter({
     name: `${prefix}sweep_failures_total`,
-    help: 'Sweep ticks that threw, by sweep',
-    labelNames: ['sweep'],
+    help: 'Sweep ticks that threw or timed out, by sweep and why (error, timeout)',
+    labelNames: ['sweep', 'reason'],
     ...registers,
   });
 
@@ -175,8 +199,10 @@ export function prometheusMetrics(
   return {
     jobAttempt: ({ queue, job, ok }, seconds) =>
       duration.observe({ queue, job, ok: String(ok) }, seconds),
-    jobFailed: ({ queue, job, final }) => failures.inc({ queue, job, final: String(final) }),
-    sweepFailed: (sweep) => sweepFailures.inc({ sweep }),
+    jobFailed: ({ queue, job, final, reason }) =>
+      failures.inc({ queue, job, final: String(final), reason }),
+    jobStalled: ({ queue, job }) => stalls.inc({ queue, job }),
+    sweepFailed: (sweep, reason) => sweepFailures.inc({ sweep, reason }),
     sweepSucceeded: (sweep, at) => sweepLastSuccess.set({ sweep }, at.getTime() / 1_000),
   };
 }

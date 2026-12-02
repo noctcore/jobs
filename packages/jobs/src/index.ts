@@ -8,6 +8,7 @@ export {
   JobsRuntime,
   DEFAULT_DRAIN_TIMEOUT_MS,
   DEFAULT_SWEEPS_QUEUE,
+  DEFAULT_SWEEP_TIMEOUT,
   type DrainResult,
 } from './jobs.runtime';
 export {
@@ -16,6 +17,7 @@ export {
   fixed,
   paceFrom,
   DEFAULT_JITTER,
+  MAX_JOB_TIMEOUT,
   type Backoff,
   type BackoffOptions,
   type JobMap,
@@ -50,8 +52,10 @@ export {
   Worker,
   queueToken,
   type SweepContext,
+  type SweepOptions,
   type SweepSchedule,
 } from './decorators';
+export { JobShutdownError, JobTimeoutError } from './timeouts';
 export { ENVELOPE_KEY, type JobContextHook } from './job-context';
 export {
   installGracefulShutdown,
@@ -79,6 +83,7 @@ export {
   DEFAULT_DURATION_BUCKETS,
   type ErrorReporter,
   type FailureContext,
+  type FailureReason,
   type JobLabels,
   type JobSpan,
   type JobsMetrics,

@@ -41,7 +41,7 @@ function fakeProm(): { prom: PromClientLike; metrics: Recorded[] } {
 }
 
 describe('prometheusMetrics', () => {
-  it('registers four metrics under the prefix and records with string labels', () => {
+  it('registers five metrics under the prefix and records with string labels', () => {
     const { prom, metrics } = fakeProm();
     const registry = { name: 'r' };
     const m = prometheusMetrics(prom, { prefix: 'app_', registers: [registry] });
@@ -49,6 +49,7 @@ describe('prometheusMetrics', () => {
     expect(metrics.map((x) => x.name)).toEqual([
       'app_job_duration_seconds',
       'app_job_failures_total',
+      'app_job_stalls_total',
       'app_sweep_failures_total',
       'app_sweep_last_success_timestamp_seconds',
     ]);
@@ -56,14 +57,21 @@ describe('prometheusMetrics', () => {
     expect(metrics[0]?.config['registers']).toEqual([registry]);
 
     m.jobAttempt?.({ queue: 'q', job: 'j', ok: false }, 1.5);
-    m.jobFailed?.({ queue: 'q', job: 'j', final: true });
-    m.sweepFailed?.('s');
+    m.jobFailed?.({ queue: 'q', job: 'j', final: true, reason: 'timeout' });
+    m.jobStalled?.({ queue: 'q', job: 'j' });
+    m.sweepFailed?.('s', 'error');
     m.sweepSucceeded?.('s', new Date(10_000));
 
     expect(metrics[0]?.calls).toEqual([['observe', { queue: 'q', job: 'j', ok: 'false' }, 1.5]]);
-    expect(metrics[1]?.calls).toEqual([['inc', { queue: 'q', job: 'j', final: 'true' }]]);
-    expect(metrics[2]?.calls).toEqual([['inc', { sweep: 's' }]]);
-    expect(metrics[3]?.calls).toEqual([['set', { sweep: 's' }, 10]]);
+
+    expect(metrics[1]?.calls).toEqual([
+      ['inc', { queue: 'q', job: 'j', final: 'true', reason: 'timeout' }],
+    ]);
+
+    expect(metrics[1]?.config['labelNames']).toEqual(['queue', 'job', 'final', 'reason']);
+    expect(metrics[2]?.calls).toEqual([['inc', { queue: 'q', job: 'j' }]]);
+    expect(metrics[3]?.calls).toEqual([['inc', { sweep: 's', reason: 'error' }]]);
+    expect(metrics[4]?.calls).toEqual([['set', { sweep: 's' }, 10]]);
   });
 });
 

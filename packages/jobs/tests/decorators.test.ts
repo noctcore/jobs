@@ -24,10 +24,25 @@ describe('Sweep schedules', () => {
 
     const metadata: unknown = Reflect.getMetadata(SWEEP_METADATA, Sweeps.prototype.purge);
 
-    expect(metadata).toEqual({ name: 'purge', schedule: { every: '1h' } });
+    expect(metadata).toEqual({ name: 'purge', schedule: { every: '1h' }, options: {} });
   });
 
   it('derives one injection token per queue name', () => {
     expect(queueToken({ name: 'mail' })).toBe('noctcore.jobs:queue:mail');
+  });
+});
+
+describe('Sweep options', () => {
+  it('records a per-sweep timeout', () => {
+    class Sweeps {
+      @Sweep('rebuild', { every: '1d' }, { timeout: '2h' })
+      rebuild(): void {}
+    }
+
+    expect(Reflect.getMetadata(SWEEP_METADATA, Sweeps.prototype.rebuild)).toEqual({
+      name: 'rebuild',
+      schedule: { every: '1d' },
+      options: { timeout: '2h' },
+    });
   });
 });

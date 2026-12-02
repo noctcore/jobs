@@ -28,6 +28,7 @@ const RATE = 'RATE_CONFIG';
 const provider = defineQueue<Jobs>('provider', {
   attempts: 2,
   backoff: expo('1s'),
+  timeout: '30s',
   keep: { completed: '1h', failed: '7d' },
   concurrency: 4,
   pace: paceFrom({

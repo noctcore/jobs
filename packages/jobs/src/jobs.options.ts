@@ -1,6 +1,7 @@
 import type { InjectionToken, ModuleMetadata } from '@nestjs/common';
 
 import type { RedisConnectionOptions } from './connections';
+import type { Duration } from './duration';
 import type { JobContextHook } from './job-context';
 import type { JobsTelemetry } from './telemetry';
 
@@ -41,8 +42,19 @@ export interface JobsModuleOptions {
   readonly sweeps?: {
     /** The queue that carries sweep ticks. Defaults to `jobs-sweeps`; one per app. */
     readonly queue?: string;
-    /** Sweeps one process runs at once. Defaults to 1. */
+    /**
+     * Sweep ticks one process runs at once. Defaults to the number of
+     * declared sweeps, so each sweep has a slot of its own and a slow one
+     * never delays the others. A tick of a sweep that is still running in
+     * this process is skipped, so one sweep never takes two slots. A lower
+     * value lets sweeps queue behind each other again.
+     */
     readonly concurrency?: number;
+    /**
+     * How long one tick may run when the sweep sets no `timeout` of its own.
+     * Defaults to 15 minutes; at most `MAX_JOB_TIMEOUT`.
+     */
+    readonly timeout?: Duration;
     /** Remove schedulers no sweep declares at boot. Defaults to true. */
     readonly reconcile?: boolean;
     /** Called after a sweep fails (after the metric and the error report). */
@@ -52,7 +64,10 @@ export interface JobsModuleOptions {
     /**
      * How long draining waits for running jobs. Defaults to 20000 ms, which
      * leaves room for the rest of the shutdown inside the 25 s deadline of
-     * `installGracefulShutdown` and a 30 s container stop grace period.
+     * `installGracefulShutdown` and a 30 s container stop grace period. Past
+     * it, running jobs and sweeps are aborted (their `signal` fires with a
+     * `JobShutdownError`) and handed back to the queue without spending an
+     * attempt.
      */
     readonly drainTimeoutMs?: number;
   };
