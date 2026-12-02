@@ -97,7 +97,9 @@ interface PromConfig {
   help: string;
   labelNames: string[];
   buckets?: number[];
-  registers?: unknown[];
+  // `never[]`: any registry array of the real client is assignable to it, so
+  // the adapter never has to name the client's own Registry type.
+  registers?: never[];
 }
 
 /** The parts of the `prom-client` module `prometheusMetrics` uses. */
@@ -112,7 +114,7 @@ export interface PrometheusMetricsOptions {
   /** Prefix of every metric name. Defaults to `jobs_`. */
   readonly prefix?: string;
   /** Registries to register on. Defaults to prom-client's global registry. */
-  readonly registers?: unknown[];
+  readonly registers?: readonly object[];
   /** Histogram buckets in seconds. Jobs may take minutes, so the default reaches 5 minutes. */
   readonly buckets?: number[];
 }
@@ -137,7 +139,9 @@ export function prometheusMetrics(
   options: PrometheusMetricsOptions = {},
 ): JobsMetrics {
   const prefix = options.prefix ?? 'jobs_';
-  const registers = options.registers === undefined ? {} : { registers: options.registers };
+
+  const registers =
+    options.registers === undefined ? {} : { registers: [...options.registers] as never[] };
 
   const duration = new prom.Histogram({
     name: `${prefix}job_duration_seconds`,
