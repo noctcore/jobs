@@ -43,12 +43,29 @@ export interface SweepContext {
   readonly scheduledAt: Date;
   /** The id of the BullMQ job that carried the tick. */
   readonly jobId: string;
+  /**
+   * Aborts when the tick runs past the sweep's timeout (the reason is a
+   * `JobTimeoutError`) or when shutdown's drain timeout runs out (a
+   * `JobShutdownError`). Pass it to every call that accepts one.
+   */
+  readonly signal: AbortSignal;
+}
+
+/** Per-sweep options. */
+export interface SweepOptions {
+  /**
+   * How long one tick may run, at most `MAX_JOB_TIMEOUT`. Defaults to the
+   * module's `sweeps.timeout` (15 minutes unless set). Past it the signal
+   * aborts and the tick fails as a timeout; the next tick runs as scheduled.
+   */
+  readonly timeout?: Duration;
 }
 
 /** A sweep as recorded on its method. */
 export interface SweepMetadata {
   readonly name: string;
   readonly schedule: SweepSchedule;
+  readonly options: SweepOptions;
 }
 
 /**
@@ -62,7 +79,14 @@ export interface SweepMetadata {
  * The name is the scheduler's id: renaming a sweep removes the old scheduler
  * at the next boot. A failure is counted, reported and logged by the runtime;
  * the method does not need its own try/catch, and the next tick is the retry.
+ * Every tick is bounded by a timeout (`options.timeout`, or the module's
+ * `sweeps.timeout`), and each sweep has its own slot, so a slow sweep never
+ * delays the others.
  */
-export function Sweep(name: string, schedule: SweepSchedule): MethodDecorator {
-  return SetMetadata(SWEEP_METADATA, { name, schedule } satisfies SweepMetadata);
+export function Sweep(
+  name: string,
+  schedule: SweepSchedule,
+  options: SweepOptions = {},
+): MethodDecorator {
+  return SetMetadata(SWEEP_METADATA, { name, schedule, options } satisfies SweepMetadata);
 }

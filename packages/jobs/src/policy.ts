@@ -127,8 +127,24 @@ export interface SingleAttemptPolicy {
   readonly backoff?: never;
 }
 
+/**
+ * The longest timeout a policy may set: one day. A job that needs longer is
+ * a batch that should be split, or work that belongs outside a job queue.
+ * `timeout: MAX_JOB_TIMEOUT` is the documented way to say "as long as allowed".
+ */
+export const MAX_JOB_TIMEOUT = '24h' satisfies Duration;
+
+// MAX_JOB_TIMEOUT in milliseconds.
+const MAX_JOB_TIMEOUT_MS = 86_400_000;
+
 /** Everything `defineQueue` needs. */
 export type QueuePolicy = (RetryingPolicy | SingleAttemptPolicy) & {
+  /**
+   * How long one attempt may run, at most `MAX_JOB_TIMEOUT`. Past it the
+   * job's `signal` aborts and the attempt fails with a `JobTimeoutError`,
+   * retried per the policy like any other failure.
+   */
+  readonly timeout: Duration;
   readonly keep: RetentionPolicy;
   /** Jobs one worker process runs at once. A whole number of at least 1. */
   readonly concurrency: number;
@@ -139,6 +155,8 @@ export type QueuePolicy = (RetryingPolicy | SingleAttemptPolicy) & {
 /** A policy turned into what BullMQ reads. */
 export interface ResolvedPolicy {
   readonly attempts: number;
+  /** The attempt timeout in milliseconds. */
+  readonly timeoutMs: number;
   readonly jobOptions: JobsOptions;
   readonly concurrency: number;
   readonly pace: Pace | PaceFactory | undefined;
@@ -193,6 +211,28 @@ function isPaceFactory(pace: Pace | PaceFactory): pace is PaceFactory {
   return 'useFactory' in pace;
 }
 
+/**
+ * Checks a timeout and converts it to milliseconds. Required, at least 1 ms
+ * and at most `MAX_JOB_TIMEOUT`.
+ */
+export function resolveTimeout(timeout: Duration | undefined, what: string): number {
+  if (timeout === undefined) {
+    throw new TypeError(
+      `${what} is required: set how long one run may take (at most "${MAX_JOB_TIMEOUT}").`,
+    );
+  }
+
+  const ms = toMilliseconds(timeout, what);
+
+  if (ms > MAX_JOB_TIMEOUT_MS) {
+    throw new RangeError(
+      `${what}: at most "${MAX_JOB_TIMEOUT}"; split longer work into smaller jobs.`,
+    );
+  }
+
+  return ms;
+}
+
 /** Checks a static pace and converts it to BullMQ's limiter. */
 export function toLimiter(pace: Pace, queue: string): { max: number; duration: number } {
   if (!Number.isSafeInteger(pace.max) || pace.max < 1) {
@@ -209,6 +249,8 @@ export function resolvePolicy(name: string, policy: QueuePolicy): ResolvedPolicy
   if (!Number.isSafeInteger(policy.concurrency) || policy.concurrency < 1) {
     throw new RangeError(`${what}: concurrency must be a whole number of at least 1.`);
   }
+
+  const timeoutMs = resolveTimeout(policy.timeout, `${what} timeout`);
 
   const jobOptions: JobsOptions = {
     removeOnComplete: keepJobs(policy.keep.completed, `${what} keep.completed`),
@@ -247,7 +289,7 @@ export function resolvePolicy(name: string, policy: QueuePolicy): ResolvedPolicy
 
   if (policy.pace !== undefined && !isPaceFactory(policy.pace)) toLimiter(policy.pace, name);
 
-  return { attempts, jobOptions, concurrency: policy.concurrency, pace: policy.pace };
+  return { attempts, timeoutMs, jobOptions, concurrency: policy.concurrency, pace: policy.pace };
 }
 
 /**
@@ -259,6 +301,7 @@ export function resolvePolicy(name: string, policy: QueuePolicy): ResolvedPolicy
  * export const mail = defineQueue<MailJobs>('email-delivery', {
  *   attempts: 5,
  *   backoff: expo('2s'),
+ *   timeout: '30s',
  *   keep: { completed: '1h', failed: '7d' },
  *   concurrency: 5,
  * });

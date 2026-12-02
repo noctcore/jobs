@@ -1,6 +1,14 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { defineQueue, expo, fixed, paceFrom, type JobQueue, type JobsOf } from '../src';
+import {
+  MAX_JOB_TIMEOUT,
+  defineQueue,
+  expo,
+  fixed,
+  paceFrom,
+  type JobQueue,
+  type JobsOf,
+} from '../src';
 
 /**
  * The policy's safety is in its type: every unsafe policy below carries a
@@ -10,12 +18,14 @@ import { defineQueue, expo, fixed, paceFrom, type JobQueue, type JobsOf } from '
  */
 
 const keep = { completed: '1h', failed: '7d' } as const;
+const timeout = '30s';
 
 describe('defineQueue: safe policies', () => {
   it('turns a policy into BullMQ job options with the right units', () => {
     const queue = defineQueue('mail', {
       attempts: 5,
       backoff: expo('2s'),
+      timeout,
       keep: { completed: { age: '1h', count: 100 }, failed: '7d' },
       concurrency: 5,
     });
@@ -29,10 +39,22 @@ describe('defineQueue: safe policies', () => {
     });
 
     expect(queue.policy.concurrency).toBe(5);
+    expect(queue.policy.timeoutMs).toBe(30_000);
+  });
+
+  it('accepts the documented ceiling as a timeout', () => {
+    const queue = defineQueue('export', {
+      attempts: 'once',
+      timeout: MAX_JOB_TIMEOUT,
+      keep,
+      concurrency: 1,
+    });
+
+    expect(queue.policy.timeoutMs).toBe(86_400_000);
   });
 
   it('accepts an explicit single attempt', () => {
-    const queue = defineQueue('charge', { attempts: 'once', keep, concurrency: 1 });
+    const queue = defineQueue('charge', { attempts: 'once', timeout, keep, concurrency: 1 });
 
     expect(queue.policy.jobOptions.attempts).toBe(1);
     expect(queue.policy.jobOptions.backoff).toBeUndefined();
@@ -43,6 +65,7 @@ describe('defineQueue: safe policies', () => {
       defineQueue('a', {
         attempts: 3,
         backoff: fixed('500ms', { jitter: 1 }),
+        timeout,
         keep,
         concurrency: 2,
         pace: { max: 10, per: '1s' },
@@ -55,13 +78,20 @@ describe('defineQueue: safe policies', () => {
     });
 
     expect(
-      defineQueue('b', { attempts: 'once', keep, concurrency: 1, pace: fromConfig }).policy.pace,
+      defineQueue('b', { attempts: 'once', timeout, keep, concurrency: 1, pace: fromConfig }).policy
+        .pace,
     ).toBe(fromConfig);
   });
 
   it('types job names and payloads', () => {
     type MailJobs = { verify: { userId: string }; digest: { day: string } };
-    const mail = defineQueue<MailJobs>('mail-typed', { attempts: 'once', keep, concurrency: 1 });
+
+    const mail = defineQueue<MailJobs>('mail-typed', {
+      attempts: 'once',
+      timeout,
+      keep,
+      concurrency: 1,
+    });
 
     expect(mail.name).toBe('mail-typed');
     expectTypeOf<JobsOf<typeof mail>>().toEqualTypeOf<MailJobs>();
@@ -86,12 +116,14 @@ describe('defineQueue: safe policies', () => {
 describe('defineQueue: unsafe policies do not compile and are refused at runtime', () => {
   it('refuses one attempt unless it is spelled "once"', () => {
     // @ts-expect-error attempts: 1 is BullMQ's silent default; say 'once'
-    expect(() => defineQueue('q', { attempts: 1, keep, concurrency: 1 })).toThrow(/attempts/u);
+    expect(() => defineQueue('q', { attempts: 1, timeout, keep, concurrency: 1 })).toThrow(
+      /attempts/u,
+    );
   });
 
   it('refuses retries without a backoff', () => {
     // @ts-expect-error retries need a backoff
-    expect(() => defineQueue('q', { attempts: 3, keep, concurrency: 1 })).toThrow();
+    expect(() => defineQueue('q', { attempts: 3, timeout, keep, concurrency: 1 })).toThrow();
   });
 
   it('refuses a hand-written backoff without jitter', () => {
@@ -100,6 +132,7 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
         attempts: 3,
         // @ts-expect-error only expo() and fixed() build a backoff
         backoff: { type: 'exponential', delay: 1_000 },
+        timeout,
         keep,
         concurrency: 1,
       }),
@@ -110,11 +143,12 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
 
   it('refuses unbounded retention', () => {
     // @ts-expect-error keep is required
-    expect(() => defineQueue('q', { attempts: 'once', concurrency: 1 })).toThrow();
+    expect(() => defineQueue('q', { attempts: 'once', timeout, concurrency: 1 })).toThrow();
 
     expect(() =>
       defineQueue('q', {
         attempts: 'once',
+        timeout,
         // @ts-expect-error false means keep forever in BullMQ
         keep: { completed: false, failed: '7d' },
         concurrency: 1,
@@ -124,6 +158,7 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
     expect(() =>
       defineQueue('q', {
         attempts: 'once',
+        timeout,
         // @ts-expect-error a count alone has no age bound
         keep: { completed: { count: 100 }, failed: '7d' },
         concurrency: 1,
@@ -132,8 +167,28 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
 
     expect(() =>
       // @ts-expect-error both sets need a window
-      defineQueue('q', { attempts: 'once', keep: { completed: '1h' }, concurrency: 1 }),
+      defineQueue('q', { attempts: 'once', timeout, keep: { completed: '1h' }, concurrency: 1 }),
     ).toThrow();
+  });
+
+  it('refuses a policy without a timeout, and one past the ceiling', () => {
+    // @ts-expect-error timeout is required: an unbounded handler holds its slot forever
+    expect(() => defineQueue('q', { attempts: 'once', keep, concurrency: 1 })).toThrow(
+      /timeout is required/u,
+    );
+
+    expect(() =>
+      defineQueue('q', { attempts: 'once', timeout: '25h', keep, concurrency: 1 }),
+    ).toThrow(/at most "24h"/u);
+
+    expect(() =>
+      // @ts-expect-error a timeout is a duration with its unit
+      defineQueue('q', { attempts: 'once', timeout: '30 seconds', keep, concurrency: 1 }),
+    ).toThrow(/not a duration/u);
+
+    expect(() => defineQueue('q', { attempts: 'once', timeout: 0, keep, concurrency: 1 })).toThrow(
+      /at least 1 millisecond/u,
+    );
   });
 
   it('refuses more than 20 attempts and a non-literal attempt count', () => {
@@ -142,6 +197,7 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
         // @ts-expect-error past 20 a job outlives any incident
         attempts: 50,
         backoff: expo('1s'),
+        timeout,
         keep,
         concurrency: 1,
       }),
@@ -154,6 +210,7 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
         // @ts-expect-error an attempt count must be a literal the reader can see
         attempts: fromEnv,
         backoff: expo('1s'),
+        timeout,
         keep,
         concurrency: 1,
       });
@@ -162,20 +219,26 @@ describe('defineQueue: unsafe policies do not compile and are refused at runtime
   });
 
   it('refuses a zero or fractional concurrency and pace, and a bad name', () => {
-    expect(() => defineQueue('q', { attempts: 'once', keep, concurrency: 0 })).toThrow(
+    expect(() => defineQueue('q', { attempts: 'once', timeout, keep, concurrency: 0 })).toThrow(
       /concurrency/u,
     );
 
-    expect(() => defineQueue('q', { attempts: 'once', keep, concurrency: 1.5 })).toThrow(
+    expect(() => defineQueue('q', { attempts: 'once', timeout, keep, concurrency: 1.5 })).toThrow(
       /concurrency/u,
     );
 
     expect(() =>
-      defineQueue('q', { attempts: 'once', keep, concurrency: 1, pace: { max: 0, per: '1s' } }),
+      defineQueue('q', {
+        attempts: 'once',
+        timeout,
+        keep,
+        concurrency: 1,
+        pace: { max: 0, per: '1s' },
+      }),
     ).toThrow(/pace\.max/u);
 
-    expect(() => defineQueue('mail:queue', { attempts: 'once', keep, concurrency: 1 })).toThrow(
-      /no colon/u,
-    );
+    expect(() =>
+      defineQueue('mail:queue', { attempts: 'once', timeout, keep, concurrency: 1 }),
+    ).toThrow(/no colon/u);
   });
 });

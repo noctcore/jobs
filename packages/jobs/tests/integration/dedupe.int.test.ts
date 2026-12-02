@@ -22,7 +22,13 @@ import {
 type Jobs = { notify: { userId: string } };
 
 const keep = { completed: '1h', failed: '7d' } as const;
-const notify = defineQueue<Jobs>('notify', { attempts: 'once', keep, concurrency: 1 });
+
+const notify = defineQueue<Jobs>('notify', {
+  attempts: 'once',
+  timeout: '30s',
+  keep,
+  concurrency: 1,
+});
 
 let app: INestApplicationContext | undefined;
 let prefix = '';

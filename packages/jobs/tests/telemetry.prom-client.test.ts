@@ -10,19 +10,24 @@ describe('prometheusMetrics against the real prom-client module', () => {
     const registry = new promClient.Registry();
     const metrics = prometheusMetrics(promClient, { registers: [registry] });
 
-    metrics.jobFailed?.({ queue: 'mail', job: 'welcome', final: true });
-    metrics.sweepFailed?.('cleanup');
+    metrics.jobFailed?.({ queue: 'mail', job: 'welcome', final: true, reason: 'timeout' });
+    metrics.jobStalled?.({ queue: 'mail', job: 'welcome' });
+    metrics.sweepFailed?.('cleanup', 'error');
 
     const text = await registry.metrics();
 
-    expect(text).toContain('jobs_job_failures_total{queue="mail",job="welcome",final="true"} 1');
-    expect(text).toContain('jobs_sweep_failures_total{sweep="cleanup"} 1');
+    expect(text).toContain(
+      'jobs_job_failures_total{queue="mail",job="welcome",final="true",reason="timeout"} 1',
+    );
+
+    expect(text).toContain('jobs_job_stalls_total{queue="mail",job="welcome"} 1');
+    expect(text).toContain('jobs_sweep_failures_total{sweep="cleanup",reason="error"} 1');
   });
 
   it('registers on the global registry by default', async () => {
     const metrics = prometheusMetrics(promClient, { prefix: 'jobs_default_' });
 
-    metrics.sweepFailed?.('cleanup');
+    metrics.sweepFailed?.('cleanup', 'error');
 
     expect(await promClient.register.metrics()).toContain('jobs_default_sweep_failures_total');
   });

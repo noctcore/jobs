@@ -25,6 +25,7 @@ type Jobs = { slow: { ms: number } };
 
 const slow = defineQueue<Jobs>('slow', {
   attempts: 'once',
+  timeout: '30s',
   keep: { completed: '1h', failed: '7d' },
   concurrency: 1,
 });
@@ -115,10 +116,10 @@ describeRedis('graceful shutdown on a real Redis', () => {
     }
   });
 
-  it('abandons a job that outlives the drain timeout instead of hanging the stop', async () => {
+  it('aborts a job that outlives the drain timeout and hands it back instead of hanging the stop', async () => {
     const { queue, events } = await boot(200);
+    const { id } = await queue.add('slow', { ms: 5_000 }, { dedupe: dedupe.none() });
 
-    await queue.add('slow', { ms: 5_000 }, { dedupe: dedupe.none() });
     await waitFor(() => events.includes('started'));
 
     const started = Date.now();
@@ -129,5 +130,21 @@ describeRedis('graceful shutdown on a real Redis', () => {
     expect(report.drain).toEqual({ drained: [], abandoned: ['slow'] });
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(events).toEqual(['started']);
+
+    // The handler ignored its signal, yet the job is back in the queue
+    // without a spent attempt instead of waiting to be found stalled.
+    const probe = await bootApp({
+      options: { redisUrl: redisUrl(), prefix, workers: false },
+      queues: [slow],
+    });
+
+    try {
+      const job = await probe.get<JobQueue<Jobs>>(queueToken(slow)).bull.getJob(id);
+
+      expect(['delayed', 'waiting']).toContain(await job?.getState());
+      expect(job?.attemptsMade).toBe(0);
+    } finally {
+      await probe.close();
+    }
   });
 });

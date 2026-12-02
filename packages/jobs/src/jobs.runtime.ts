@@ -32,21 +32,25 @@ import {
   type SweepMetadata,
 } from './decorators';
 import { now } from './clock';
+import { toMilliseconds } from './duration';
 import { HOST_BINDING, JobHost } from './job-host';
 import { JobQueue } from './job-queue';
-import { runJob } from './job-runner';
+import { handBack, reportUnrunFailure, runJob } from './job-runner';
 import { JOBS_OPTIONS, type JobsModuleOptions } from './jobs.options';
 import {
   assertName,
   defineQueue,
   isPaceFactory,
+  resolveTimeout,
   toLimiter,
+  MAX_JOB_TIMEOUT,
   type JobMap,
   type Pace,
   type QueueDefinition,
 } from './policy';
 import { redactRedisUrl } from './redis-url';
 import { toRepeatOptions } from './sweep-schedule';
+import { JobTimeoutError, bound, isShutdownAbort } from './timeouts';
 
 /**
  * The process-wide part of the package: the producer connection, one
@@ -59,6 +63,13 @@ import { toRepeatOptions } from './sweep-schedule';
  * `close()` then closes the queues and the producer connection. The graceful
  * shutdown helper calls `drain()` BEFORE `app.close()`, so a job never runs
  * against a database client another module already closed.
+ *
+ * Nothing holds a worker slot forever: every attempt and every sweep tick is
+ * bounded by its timeout, and at the drain timeout the running ones are
+ * aborted and handed back to the queue. Sweeps get a slot each, so one slow
+ * sweep never delays the others. A job BullMQ fails without `handle()`
+ * throwing (it stalled too often) still reaches the metric, the error
+ * reporter and `onFinalFailure`, through the worker's `failed` event.
  */
 
 /** The default time `drain()` waits for running jobs before it abandons them. */
@@ -76,11 +87,21 @@ const SCHEDULE_AT_BOOT_TIMEOUT_MS = 5_000;
 /** How long one Redis QUIT may take at shutdown. */
 const QUIT_TIMEOUT_MS = 2_000;
 
+/** The default timeout of one sweep tick. */
+export const DEFAULT_SWEEP_TIMEOUT = '15m';
+
+/** How long aborted jobs get to be handed back at the drain timeout before the worker is closed anyway. */
+const HAND_BACK_GRACE_MS = 2_000;
+
 /** What `drain()` reports. */
 export interface DrainResult {
   /** Queues whose worker finished its running jobs in time. */
   readonly drained: readonly string[];
-  /** Queues whose worker was closed with jobs still running; those jobs return as stalled. */
+  /**
+   * Queues whose worker still had jobs running at the drain timeout. Those
+   * jobs were aborted (their `signal` fired) and handed back to the queue
+   * without spending an attempt; one whose hand-back failed returns as stalled.
+   */
   readonly abandoned: readonly string[];
 }
 
@@ -89,6 +110,19 @@ interface DiscoveredSweep {
   readonly run: (context: SweepContext) => Promise<unknown>;
   readonly owner: string;
 }
+
+interface WorkerSettings {
+  readonly concurrency: number;
+  readonly limiter?: { max: number; duration: number } | undefined;
+  /** Called after BullMQ moved a job to the failed or retry set. */
+  readonly onFailed?: (job: Job, error: Error) => Promise<void>;
+}
+
+type Processor = (
+  job: Job,
+  token: string | undefined,
+  signal: AbortSignal | undefined,
+) => Promise<unknown>;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -108,6 +142,8 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
   private closing: Promise<void> | undefined;
   private connectionDown = false;
   private sweepsScheduled: Promise<void> = Promise.resolve();
+  private readonly runningSweeps = new Set<string>();
+  private readonly sweepTimeouts = new Map<string, number>();
 
   constructor(
     @Inject(JOBS_OPTIONS) private readonly options: JobsModuleOptions,
@@ -262,7 +298,9 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
         const outcome = await Promise.race([finished, timedOut]);
 
         clearTimeout(timer);
-        await worker.close(outcome === 'timeout');
+
+        if (outcome === 'timeout') await this.abortRunning(name, worker);
+        else await worker.close();
 
         return [name, outcome] as const;
       }),
@@ -274,7 +312,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     };
 
     if (result.abandoned.length > 0) {
-      this.logger.warn('Workers closed with jobs still running; they will return as stalled', {
+      this.logger.warn('Drain timeout reached; running jobs were aborted and handed back', {
         ...result,
       });
     } else if (result.drained.length > 0) {
@@ -282,6 +320,36 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     }
 
     return result;
+  }
+
+  /**
+   * Aborts the jobs a worker is still running (their signal fires with a
+   * `JobShutdownError`), gives them a moment to be handed back to the queue,
+   * then closes the worker, by force if a hand-back hangs.
+   */
+  private async abortRunning(name: string, worker: BullWorker): Promise<void> {
+    worker.cancelAllJobs('shutdown');
+
+    let timer: NodeJS.Timeout | undefined;
+
+    const grace = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), HAND_BACK_GRACE_MS);
+      timer.unref();
+    });
+
+    const closed = worker.close().then(
+      () => 'closed' as const,
+      () => 'closed' as const,
+    );
+
+    const outcome = await Promise.race([closed, grace]);
+
+    clearTimeout(timer);
+
+    if (outcome === 'closed') return;
+
+    this.logger.warn('Hand-back did not finish in time; worker closed by force', { queue: name });
+    await worker.close(true);
   }
 
   private async closeAll(): Promise<void> {
@@ -359,20 +427,28 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       telemetry: this.options.telemetry ?? {},
       context: this.options.context,
       logger: new Logger(metatype.name),
+      timeoutMs: definition.policy.timeoutMs,
+      accounted: new WeakSet<Job>(),
     };
 
-    this.startWorker(definition.name, (job) => runJob(host, job, deps), {
-      concurrency: definition.policy.concurrency,
-      limiter,
-    });
+    this.startWorker(
+      definition.name,
+      (job, token, signal) => runJob(host, job, deps, { token, signal }),
+      {
+        concurrency: definition.policy.concurrency,
+        limiter,
+        onFailed: (job, error) => reportUnrunFailure(host, job, error, deps),
+      },
+    );
   }
 
-  private startWorker(
-    name: string,
-    processor: (job: Job) => Promise<unknown>,
-    settings: { concurrency: number; limiter?: { max: number; duration: number } | undefined },
-  ): void {
-    const worker = new BullWorker(name, processor, {
+  private startWorker(name: string, processor: Processor, settings: WorkerSettings): void {
+    // BullMQ creates the per-job AbortController only for a processor that
+    // declares three parameters, so the arity here is load-bearing.
+    const process = (job: Job, token?: string, signal?: AbortSignal): Promise<unknown> =>
+      processor(job, token, signal);
+
+    const worker = new BullWorker(name, process, {
       // ioredis and BullMQ describe the same options with slightly different
       // types (BullMQ's retryStrategy return type); the values are ioredis's.
       connection: workerConnectionOptions(this.baseConnection) as BullRedisOptions,
@@ -387,7 +463,50 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       this.logger.warn('Worker error', { queue: name, error: error.message });
     });
 
+    const { onFailed } = settings;
+
+    if (onFailed !== undefined) {
+      worker.on('failed', (job: Job | undefined, error: Error) => {
+        if (job === undefined) return;
+
+        onFailed(job, error).catch((hookError: unknown) => {
+          this.logger.warn('Recording a failed job threw; ignored', {
+            queue: name,
+            jobId: job.id,
+            error: errorMessage(hookError),
+          });
+        });
+      });
+    }
+
+    worker.on('stalled', (jobId: string) => {
+      void this.recordStall(name, jobId);
+    });
+
     this.workers.set(name, worker);
+  }
+
+  /**
+   * A job of this queue was found stalled (its worker died or lost the lock)
+   * and put back. Logged and counted here; past `maxStalledCount` the next
+   * fetch fails it and the `failed` event records it as final.
+   */
+  private async recordStall(queue: string, jobId: string): Promise<void> {
+    let job = 'unknown';
+
+    try {
+      job = (await this.queues.get(queue)?.bull.getJob(jobId))?.name ?? job;
+    } catch {
+      // The name is only a label; the stall is still worth recording.
+    }
+
+    this.logger.warn('Job stalled (its worker died or lost the lock); BullMQ put it back', {
+      queue,
+      job,
+      jobId,
+    });
+
+    this.options.telemetry?.metrics?.jobStalled?.({ queue, job });
   }
 
   private discoverSweeps(): DiscoveredSweep[] {
@@ -448,9 +567,19 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     const queueName = settings.queue ?? DEFAULT_SWEEPS_QUEUE;
     const byName = new Map<string, DiscoveredSweep>();
 
+    const defaultTimeout = settings.timeout ?? DEFAULT_SWEEP_TIMEOUT;
+
     for (const sweep of sweeps) {
       assertName(sweep.metadata.name, 'sweep name');
       toRepeatOptions(sweep.metadata.name, sweep.metadata.schedule);
+
+      this.sweepTimeouts.set(
+        sweep.metadata.name,
+        resolveTimeout(
+          sweep.metadata.options.timeout ?? defaultTimeout,
+          `sweep "${sweep.metadata.name}" timeout`,
+        ),
+      );
 
       const other = byName.get(sweep.metadata.name);
 
@@ -471,18 +600,23 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       return;
     }
 
+    // Each tick is bounded by its own sweep's timeout in runSweep; the
+    // queue's timeout is only the ceiling. One slot per sweep by default.
     const definition: QueueDefinition<JobMap> = defineQueue<JobMap>(queueName, {
       attempts: 'once',
+      timeout: MAX_JOB_TIMEOUT,
       keep: { completed: { age: '1d', count: 1_000 }, failed: { age: '14d', count: 1_000 } },
-      concurrency: settings.concurrency ?? 1,
+      concurrency: settings.concurrency ?? Math.max(byName.size, 1),
     });
 
     const queue = this.queue(definition);
 
     if (runWorkers && sweeps.length > 0) {
-      this.startWorker(queueName, (job) => this.runSweep(byName, job), {
-        concurrency: definition.policy.concurrency,
-      });
+      this.startWorker(
+        queueName,
+        (job, token, signal) => this.runSweep(byName, job, token, signal),
+        { concurrency: definition.policy.concurrency },
+      );
     }
 
     this.sweepsScheduled = this.applySchedulersUntilDone(queue, byName);
@@ -569,7 +703,12 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     return this.sweepsScheduled;
   }
 
-  private async runSweep(sweeps: ReadonlyMap<string, DiscoveredSweep>, job: Job): Promise<unknown> {
+  private async runSweep(
+    sweeps: ReadonlyMap<string, DiscoveredSweep>,
+    job: Job,
+    token: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<unknown> {
     const sweep = sweeps.get(job.name);
     const jobId = job.id ?? 'unknown';
 
@@ -584,27 +723,64 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     }
 
     const name = sweep.metadata.name;
+
+    if (this.runningSweeps.has(name)) {
+      // One sweep never takes two slots: its previous tick is still running
+      // here, and this one would only repeat the same work behind it.
+      this.logger.warn('Skipped a tick; the previous tick of this sweep is still running', {
+        sweep: name,
+        jobId,
+      });
+
+      return { skipped: 'overlap' };
+    }
+
+    const timeoutMs = this.sweepTimeouts.get(name) ?? toMilliseconds(DEFAULT_SWEEP_TIMEOUT, name);
     const { metrics, errors, tracing } = this.options.telemetry ?? {};
+
+    const deadline = bound({
+      timeoutMs,
+      onTimeout: () => new JobTimeoutError(`sweep "${name}"`, timeoutMs),
+      cancel: signal,
+      onLinger: (reason) =>
+        this.logger.warn(
+          'Sweep still running after its signal aborted; it may overlap the next tick. Pass ctx.signal on and keep the sweep idempotent',
+          {
+            sweep: name,
+            jobId,
+            owner: sweep.owner,
+            abortedBy: reason instanceof Error ? reason.name : String(reason),
+          },
+        ),
+    });
 
     const context: SweepContext = {
       name,
       scheduledAt: new Date(job.timestamp + (job.opts.delay ?? 0)),
       jobId,
+      signal: deadline.signal,
     };
 
     const tick = async (): Promise<unknown> => {
       try {
-        const result = await sweep.run(context);
+        const result = await deadline.race(sweep.run(context));
 
         metrics?.sweepSucceeded?.(name, now());
 
         return result;
       } catch (error) {
-        metrics?.sweepFailed?.(name);
+        if (deadline.signal.aborted && isShutdownAbort(deadline.signal.reason)) {
+          throw await handBack(job, token, this.logger, { sweep: name, jobId });
+        }
+
+        const reason = error instanceof JobTimeoutError ? 'timeout' : 'error';
+
+        metrics?.sweepFailed?.(name, reason);
 
         this.logger.error('Sweep failed; the next tick runs as scheduled', {
           sweep: name,
           jobId,
+          reason,
           error: errorMessage(error),
         });
 
@@ -622,9 +798,16 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       }
     };
 
-    if (tracing === undefined) return tick();
+    this.runningSweeps.add(name);
 
-    return tracing.runInSpan(`jobs.sweep ${name}`, { 'jobs.sweep': name }, {}, tick);
+    try {
+      if (tracing === undefined) return await tick();
+
+      return await tracing.runInSpan(`jobs.sweep ${name}`, { 'jobs.sweep': name }, {}, tick);
+    } finally {
+      deadline.dispose();
+      this.runningSweeps.delete(name);
+    }
   }
 
   /** The sweeps scheduled at boot, by name. */

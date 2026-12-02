@@ -24,6 +24,14 @@ export interface JobRun<Name extends string = string, Data = unknown> {
   readonly maxAttempts: number;
   /** The fields the producer's `JobContextHook` captured. */
   readonly context: Readonly<Record<string, string>>;
+  /**
+   * Aborts when the attempt runs past the queue's `timeout` (the reason is a
+   * `JobTimeoutError`) or when shutdown's drain timeout runs out (a
+   * `JobShutdownError`). Pass it to every call that accepts one
+   * (`fetch(url, { signal })`, a driver's abort option) so the work stops
+   * with the attempt.
+   */
+  readonly signal: AbortSignal;
   /** The BullMQ job, for what this view does not carry (progress, logs). */
   readonly raw: Job;
 }
@@ -90,9 +98,12 @@ export abstract class JobHost<Q extends QueueDefinition<object> = QueueDefinitio
   abstract handle(job: JobOf<JobsOf<Q>>): Promise<unknown>;
 
   /**
-   * Called once when a job fails for good (its last attempt threw, or the
-   * error was fatal). The place for a per-queue alert or a compensating write.
-   * An error thrown here is logged and does not change the job's outcome.
+   * Called once when a job fails for good: its last attempt threw or timed
+   * out, the error was fatal, or the job stalled more often than BullMQ allows
+   * (its worker died or lost the job's lock mid-run). In the stalled case
+   * `handle()` did not run for that attempt and `job.signal` is already
+   * aborted. The place for a per-queue alert or a compensating write. An
+   * error thrown here is logged and does not change the job's outcome.
    */
   onFinalFailure?(job: JobOf<JobsOf<Q>>, error: unknown): void | Promise<void>;
 

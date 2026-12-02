@@ -28,6 +28,7 @@ type Jobs = { flaky: { failTimes: number }; doomed: { reason: string } };
 const work = defineQueue<Jobs>('work', {
   attempts: 3,
   backoff: expo('100ms'),
+  timeout: '30s',
   keep: { completed: '1h', failed: '7d' },
   concurrency: 1,
 });

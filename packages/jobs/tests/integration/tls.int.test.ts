@@ -26,6 +26,7 @@ type Jobs = { ping: { n: number } };
 
 const pings = defineQueue<Jobs>('tls-pings', {
   attempts: 'once',
+  timeout: '30s',
   keep: { completed: '1h', failed: '7d' },
   concurrency: 1,
 });

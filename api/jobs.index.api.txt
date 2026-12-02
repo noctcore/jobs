@@ -22,14 +22,18 @@ DEFAULT_JITTER
 DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS
 DEFAULT_SHUTDOWN_DEADLINE_MS
 DEFAULT_SWEEPS_QUEUE
+DEFAULT_SWEEP_TIMEOUT
 ENVELOPE_KEY
 EnqueueUnavailableError
 InjectQueue
 JOBS_OPTIONS
 JobHost
 JobQueue
+JobShutdownError
+JobTimeoutError
 JobsModule
 JobsRuntime
+MAX_JOB_TIMEOUT
 QueuePause
 SHUTDOWN_SIGNALS
 Sweep
@@ -80,6 +84,7 @@ DEFAULT_DURATION_BUCKETS [const]: Array<number>
 DEFAULT_JITTER [const]: 0.5
 DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS [const]: 3000
 DEFAULT_SHUTDOWN_DEADLINE_MS [const]: 25000
+DEFAULT_SWEEP_TIMEOUT [const]: "15m"
 DEFAULT_SWEEPS_QUEUE [const]: "jobs-sweeps"
 defineQueue [function]: <Jobs extends Record<keyof Jobs, object>>(name: string, policy: QueuePolicy) => QueueDefinition<Jobs>
 describeConnection [function]: (options: RedisOptions) => Record<string, unknown>
@@ -104,6 +109,7 @@ ErrorReporter [interface]
 expo [function]: (delay: Duration, options?: BackoffOptions) => Backoff
 FailureContext [type] = { readonly kind: 'job'; readonly queue: string; readonly job: string; readonly jobId: string; readonly attempt: number; readonly maxAttempts: number; readonly context: Readonly<Record<string, string>>; } | { readonly kind: 'sweep'; readonly sweep: string; readonly jobId: string; }
 FailureKind [type] = 'retry' | 'fatal'
+FailureReason [type] = 'error' | 'timeout' | 'stalled'
 fatal [function]: (message: string, options?: { cause?: unknown; }) => UnrecoverableError
 fixed [function]: (delay: Duration, options?: BackoffOptions) => Backoff
 GracefulShutdownOptions [interface]
@@ -155,11 +161,22 @@ JobRun [interface]<Name extends string = string, Data = unknown>
     readonly name: Name
     readonly queue: string
     readonly raw: Job
+    readonly signal: AbortSignal
 JOBS_OPTIONS [const]: typeof JOBS_OPTIONS
+JobShutdownError [class]
+    (new) (): JobShutdownError
+    cause?: unknown
+    message: string
+    readonly name = "JobShutdownError"
+    stack?: string
+    static captureStackTrace(targetObject: object, constructorOpt?: Function): void
+    static prepareStackTrace(err: Error, stackTraces: NodeJS.CallSite[]): any
+    static stackTraceLimit: number
 JobsMetrics [interface]
     jobAttempt?(labels: JobLabels & { readonly ok: boolean; }, seconds: number): void
-    jobFailed?(labels: JobLabels & { readonly final: boolean; }): void
-    sweepFailed?(sweep: string): void
+    jobFailed?(labels: JobLabels & { readonly final: boolean; readonly reason: FailureReason; }): void
+    jobStalled?(labels: JobLabels): void
+    sweepFailed?(sweep: string, reason: Exclude<FailureReason, 'stalled'>): void
     sweepSucceeded?(sweep: string, at: Date): void
 JobsModule [class]
     (new) (): JobsModule
@@ -177,8 +194,8 @@ JobsModuleOptions [interface]
     readonly prefix?: string
     readonly producer?: { /** * Bound on one Redis command and on one whole `add()`, in milliseconds. * Defaults to 3000. While an outage is known, `add()` refuses at once. */ readonly commandTimeoutMs?: number; }
     readonly redisUrl: string
-    readonly shutdown?: { /** * How long draining waits for running jobs. Defaults to 20000 ms, which * leaves room for the rest of the shutdown inside the 25 s deadline of * `installGracefulShutdown` and a 30 s container stop grace period. */ readonly drainTimeoutMs?: number; }
-    readonly sweeps?: { /** The queue that carries sweep ticks. Defaults to `jobs-sweeps`; one per app. */ readonly queue?: string; /** Sweeps one process runs at once. Defaults to 1. */ readonly concurrency?: number; /** Remove schedulers no sweep declares at boot. Defaults to true. */ readonly reconcile?: boolean; /** Called after a sweep fails (after the metric and the error report). */ readonly onError?: (sweep: string, error: unknown) => void | Promise<void>; }
+    readonly shutdown?: { /** * How long draining waits for running jobs. Defaults to 20000 ms, which * leaves room for the rest of the shutdown inside the 25 s deadline of * `installGracefulShutdown` and a 30 s container stop grace period. Past * it, running jobs and sweeps are aborted (their `signal` fires with a * `JobShutdownError`) and handed back to the queue without spending an * attempt. */ readonly drainTimeoutMs?: number; }
+    readonly sweeps?: { /** The queue that carries sweep ticks. Defaults to `jobs-sweeps`; one per app. */ readonly queue?: string; /** * Sweep ticks one process runs at once. Defaults to the number of * declared sweeps, so each sweep has a slot of its own and a slow one * never delays the others. A tick of a sweep that is still running in * this process is skipped, so one sweep never takes two slots. A lower * value lets sweeps queue behind each other again. */ readonly concurrency?: number; /** * How long one tick may run when the sweep sets no `timeout` of its own. * Defaults to 15 minutes; at most `MAX_JOB_TIMEOUT`. */ readonly timeout?: Duration; /** Remove schedulers no sweep declares at boot. Defaults to true. */ readonly reconcile?: boolean; /** Called after a sweep fails (after the metric and the error report). */ readonly onError?: (sweep: string, error: unknown) => void | Promise<void>; }
     readonly telemetry?: JobsTelemetry
     readonly workers?: boolean
 JobsOf [type]<Q> = Q extends QueueDefinition<infer Jobs> ? Jobs : never
@@ -193,6 +210,7 @@ JobsRuntime [class]
     onApplicationBootstrap(): Promise<void>
     onApplicationShutdown(): Promise<void>
     onModuleDestroy(): Promise<void>
+    private abortRunning
     private applySchedulers
     private applySchedulersUntilDone
     private closeAll
@@ -211,8 +229,11 @@ JobsRuntime [class]
     private readonly producer
     private readonly queues
     private readonly reflector
+    private readonly runningSweeps
     private readonly scanner
+    private readonly sweepTimeouts
     private readonly workers
+    private recordStall
     private resolveLimiter
     private runSweep
     private scheduleSweeps
@@ -231,6 +252,18 @@ JobsTelemetry [interface]
 JobsTracing [interface]
     inject(carrier: Record<string, string>): void
     runInSpan<T>(name: string, attributes: Readonly<Record<string, string | number>>, carrier: Readonly<Record<string, string>>, fn: (span: JobSpan) => Promise<T>): Promise<T>
+JobTimeoutError [class]
+    (new) (subject: string, timeoutMs: number): JobTimeoutError
+    cause?: unknown
+    message: string
+    readonly name = "JobTimeoutError"
+    readonly subject: string
+    readonly timeoutMs: number
+    stack?: string
+    static captureStackTrace(targetObject: object, constructorOpt?: Function): void
+    static prepareStackTrace(err: Error, stackTraces: NodeJS.CallSite[]): any
+    static stackTraceLimit: number
+MAX_JOB_TIMEOUT [const]: "24h"
 OpenTelemetryApiLike [interface]
     readonly context: { active(): unknown; }
     readonly propagation: { inject(context: unknown, carrier: Record<string, string>): void; extract(context: unknown, carrier: Record<string, string>): unknown; }
@@ -267,7 +300,7 @@ QueuePause [class]
     private lastTurn
     private readonly limiterMax
     private readonly queue
-QueuePolicy [type] = (RetryingPolicy | SingleAttemptPolicy) & { readonly keep: RetentionPolicy; /** Jobs one worker process runs at once. A whole number of at least 1. */ readonly concurrency: number; /** Optional rate limit for the queue as a whole. */ readonly pace?: Pace | PaceFactory; }
+QueuePolicy [type] = (RetryingPolicy | SingleAttemptPolicy) & { /** * How long one attempt may run, at most `MAX_JOB_TIMEOUT`. Past it the * job's `signal` aborts and the attempt fails with a `JobTimeoutError`, * retried per the policy like any other failure. */ readonly timeout: Duration; readonly keep: RetentionPolicy; /** Jobs one worker process runs at once. A whole number of at least 1. */ readonly concurrency: number; /** Optional rate limit for the queue as a whole. */ readonly pace?: Pace | PaceFactory; }
 queueToken [function]: (definition: Pick<QueueDefinition, "name">) => string
 redactRedisUrl [function]: (url: string) => string
 RedisConnectionOptions [interface]
@@ -285,6 +318,7 @@ ResolvedPolicy [interface]
     readonly concurrency: number
     readonly jobOptions: JobsOptions
     readonly pace: Pace | PaceFactory | undefined
+    readonly timeoutMs: number
 Retention [type] = Duration | { readonly age: Duration; readonly count?: number; }
 RetentionPolicy [interface]
     readonly completed: Retention
@@ -305,11 +339,14 @@ ShutdownReport [interface]
 SingleAttemptPolicy [interface]
     readonly attempts: 'once'
     readonly backoff?: never
-Sweep [function]: (name: string, schedule: SweepSchedule) => MethodDecorator
+Sweep [function]: (name: string, schedule: SweepSchedule, options?: SweepOptions) => MethodDecorator
 SweepContext [interface]
     readonly jobId: string
     readonly name: string
     readonly scheduledAt: Date
+    readonly signal: AbortSignal
+SweepOptions [interface]
+    readonly timeout?: Duration
 SweepSchedule [type] = { readonly cron: string; readonly tz: string; readonly every?: never; } | { readonly every: Duration; readonly cron?: never; readonly tz?: never; }
 UnrecoverableError [flags:33554436]: any
 Worker [function]: (queue: QueueDefinition<object>) => ClassDecorator

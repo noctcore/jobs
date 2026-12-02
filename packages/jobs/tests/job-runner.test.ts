@@ -1,18 +1,25 @@
-import { RATE_LIMIT_ERROR, UnrecoverableError, type Job } from 'bullmq';
+import { DelayedError, RATE_LIMIT_ERROR, UnrecoverableError, type Job } from 'bullmq';
 import { describe, expect, it, vi } from 'vitest';
 
 import { JobHost, isFinalAttempt, type JobOf, type JobRun } from '../src/job-host';
 import { ENVELOPE_KEY } from '../src/job-context';
-import { runJob, type RunDeps } from '../src/job-runner';
+import { STALLED_REASON, reportUnrunFailure, runJob, type RunDeps } from '../src/job-runner';
 import type { QueueDefinition } from '../src/policy';
 import type { FailureContext, JobsMetrics } from '../src/telemetry';
+import { JobShutdownError, JobTimeoutError } from '../src/timeouts';
 
 type Jobs = { send: { to: string } };
 
 type MailQueue = QueueDefinition<Jobs>;
 
 function fakeJob(
-  overrides: { attemptsMade?: number; attempts?: number; data?: unknown } = {},
+  overrides: {
+    attemptsMade?: number;
+    attempts?: number;
+    data?: unknown;
+    finishedOn?: number;
+    moveToDelayed?: (timestamp: number, token: string) => Promise<void>;
+  } = {},
 ): Job {
   return {
     id: '7',
@@ -21,8 +28,13 @@ function fakeJob(
     data: overrides.data ?? { to: 'someone' },
     attemptsMade: overrides.attemptsMade ?? 0,
     opts: { attempts: overrides.attempts ?? 3 },
+    finishedOn: overrides.finishedOn,
+    moveToDelayed: overrides.moveToDelayed ?? (async () => undefined),
   } as unknown as Job;
 }
+
+/** A handler that never settles on its own, like a call with no timeout. */
+const forever = (): Promise<never> => new Promise<never>(() => undefined);
 
 class Host extends JobHost<MailQueue> {
   readonly seen: JobRun[] = [];
@@ -52,6 +64,7 @@ function deps(extra: Partial<RunDeps> = {}): RunDeps & {
   const metrics = {
     jobAttempt: vi.fn(),
     jobFailed: vi.fn(),
+    jobStalled: vi.fn(),
     sweepFailed: vi.fn(),
     sweepSucceeded: vi.fn(),
   };
@@ -62,7 +75,9 @@ function deps(extra: Partial<RunDeps> = {}): RunDeps & {
       errors: { report: (error, context) => reports.push({ error, context }) },
     },
     context: undefined,
-    logger: { warn: vi.fn(), error: vi.fn() },
+    logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    timeoutMs: 5_000,
+    accounted: new WeakSet<Job>(),
     metrics,
     reports,
     ...extra,
@@ -151,7 +166,14 @@ describe('runJob', () => {
     const d = deps();
 
     await expect(runJob(host, fakeJob({ attemptsMade: 0 }), d)).rejects.toThrow('relay down');
-    expect(d.metrics.jobFailed).toHaveBeenCalledWith({ queue: 'mail', job: 'send', final: false });
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledWith({
+      queue: 'mail',
+      job: 'send',
+      final: false,
+      reason: 'error',
+    });
+
     expect(d.reports).toHaveLength(0);
     expect(host.finals).toHaveLength(0);
   });
@@ -164,7 +186,14 @@ describe('runJob', () => {
     const d = deps();
 
     await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toThrow('relay down');
-    expect(d.metrics.jobFailed).toHaveBeenCalledWith({ queue: 'mail', job: 'send', final: true });
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledWith({
+      queue: 'mail',
+      job: 'send',
+      final: true,
+      reason: 'error',
+    });
+
     expect(d.reports).toHaveLength(1);
 
     expect(d.reports[0]?.context).toMatchObject({
@@ -276,5 +305,244 @@ describe('runJob', () => {
     await runJob(host, fakeJob({ data: { to: 'x', [ENVELOPE_KEY]: 'tampered' } }), d);
     expect(d.logger.warn).toHaveBeenCalledOnce();
     expect(host.seen[0]?.context).toEqual({});
+  });
+
+  it('hands the handler a signal that is live while the attempt runs', async () => {
+    let signal: AbortSignal | undefined;
+
+    const host = new Host(async (job) => {
+      signal = job.signal;
+
+      return signal.aborted;
+    });
+
+    await expect(runJob(host, fakeJob(), deps())).resolves.toBe(false);
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe('runJob: the timeout', () => {
+  it('fails a handler that never returns with a JobTimeoutError, retried like any failure', async () => {
+    let signal: AbortSignal | undefined;
+
+    const host = new Host((job) => {
+      signal = job.signal;
+
+      return forever();
+    });
+
+    const d = deps({ timeoutMs: 30 });
+    const error: unknown = await runJob(host, fakeJob(), d).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(JobTimeoutError);
+    expect((error as Error).message).toBe('queue "mail" job "send" ran past its 30 ms timeout.');
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toBe(error);
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledWith({
+      queue: 'mail',
+      job: 'send',
+      final: false,
+      reason: 'timeout',
+    });
+
+    expect(d.reports).toHaveLength(0);
+    expect(host.finals).toHaveLength(0);
+  });
+
+  it('reports a timeout on the last attempt as a final failure', async () => {
+    const host = new Host(forever);
+    const d = deps({ timeoutMs: 20 });
+
+    await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toBeInstanceOf(
+      JobTimeoutError,
+    );
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledWith({
+      queue: 'mail',
+      job: 'send',
+      final: true,
+      reason: 'timeout',
+    });
+
+    expect(d.reports).toHaveLength(1);
+    expect(host.finals[0]?.error).toBeInstanceOf(JobTimeoutError);
+  });
+
+  it('warns, naming the job, when a handler ignores its signal past the grace', async () => {
+    const d = deps({ timeoutMs: 20, abortGraceMs: 30 });
+
+    await expect(runJob(new Host(forever), fakeJob(), d)).rejects.toBeInstanceOf(JobTimeoutError);
+    expect(d.logger.warn).not.toHaveBeenCalled();
+
+    await vi.waitFor(() =>
+      expect(d.logger.warn).toHaveBeenCalledWith(
+        expect.stringMatching(/^Handler still running after its signal aborted/u),
+        expect.objectContaining({
+          queue: 'mail',
+          job: 'send',
+          jobId: '7',
+          worker: 'Host',
+          abortedBy: 'JobTimeoutError',
+        }),
+      ),
+    );
+  });
+
+  it('does not warn about a handler that stops when its signal aborts', async () => {
+    const d = deps({ timeoutMs: 20, abortGraceMs: 30 });
+
+    const host = new Host(
+      (job) =>
+        new Promise((_resolve, reject) => {
+          job.signal.addEventListener('abort', () => reject(job.signal.reason as Error));
+        }),
+    );
+
+    await expect(runJob(host, fakeJob(), d)).rejects.toBeInstanceOf(JobTimeoutError);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(d.logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('labels a timeout the host classifies as fatal as a timeout', async () => {
+    class Classifying extends Host {
+      override classify(): 'fatal' {
+        return 'fatal';
+      }
+    }
+
+    const d = deps({ timeoutMs: 20 });
+
+    await expect(runJob(new Classifying(forever), fakeJob(), d)).rejects.toBeInstanceOf(
+      UnrecoverableError,
+    );
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'timeout' }),
+    );
+  });
+});
+
+describe('runJob: shutdown', () => {
+  it('hands an aborted job back without spending an attempt or counting a failure', async () => {
+    const moved: { timestamp: number; token: string }[] = [];
+    let signal: AbortSignal | undefined;
+
+    const host = new Host((job) => {
+      signal = job.signal;
+
+      return forever();
+    });
+
+    const d = deps();
+    const cancel = new AbortController();
+
+    const job = fakeJob({
+      moveToDelayed: async (timestamp, token) => {
+        moved.push({ timestamp, token });
+      },
+    });
+
+    const running = runJob(host, job, d, { token: 'tok', signal: cancel.signal });
+
+    cancel.abort('shutdown');
+
+    await expect(running).rejects.toBeInstanceOf(DelayedError);
+    expect(signal?.reason).toBeInstanceOf(JobShutdownError);
+    expect(moved).toEqual([{ timestamp: expect.any(Number) as number, token: 'tok' }]);
+    expect(d.metrics.jobFailed).not.toHaveBeenCalled();
+    expect(d.reports).toHaveLength(0);
+    expect(host.finals).toHaveLength(0);
+
+    expect(d.logger.warn).toHaveBeenCalledWith(
+      'Job handed back to the queue at shutdown',
+      expect.objectContaining({ jobId: '7' }),
+    );
+  });
+
+  it('still lets BullMQ treat the job as moved when the hand-back fails', async () => {
+    const d = deps();
+    const cancel = new AbortController();
+
+    const job = fakeJob({
+      moveToDelayed: async () => {
+        throw new Error('Missing lock for job 7');
+      },
+    });
+
+    const running = runJob(new Host(forever), job, d, { token: 'tok', signal: cancel.signal });
+
+    cancel.abort();
+
+    await expect(running).rejects.toBeInstanceOf(DelayedError);
+
+    expect(d.logger.warn).toHaveBeenCalledWith(
+      'Could not hand a job back at shutdown; it will return as stalled',
+      expect.objectContaining({ error: 'Missing lock for job 7' }),
+    );
+  });
+});
+
+describe('reportUnrunFailure', () => {
+  it('records a job that stalled past the limit as a final failure, once', async () => {
+    const host = new Host(async () => 'never called');
+    const d = deps();
+    const job = fakeJob({ attemptsMade: 1, finishedOn: Date.now() });
+    const error = new UnrecoverableError(STALLED_REASON);
+
+    await reportUnrunFailure(host, job, error, d);
+    await reportUnrunFailure(host, job, error, d);
+
+    expect(host.seen).toHaveLength(0);
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledExactlyOnceWith({
+      queue: 'mail',
+      job: 'send',
+      final: true,
+      reason: 'stalled',
+    });
+
+    expect(d.reports).toHaveLength(1);
+    expect(d.reports[0]?.context).toMatchObject({ kind: 'job', jobId: '7', attempt: 1 });
+    expect(host.finals).toHaveLength(1);
+    expect(host.finals[0]?.job.signal.aborted).toBe(true);
+  });
+
+  it('skips a failure runJob already recorded', async () => {
+    const host = new Host(async () => {
+      throw new Error('relay down');
+    });
+
+    const d = deps();
+    const job = fakeJob({ attemptsMade: 2 });
+
+    await expect(runJob(host, job, d)).rejects.toThrow('relay down');
+    await reportUnrunFailure(host, job, new Error('relay down'), d);
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledOnce();
+    expect(d.reports).toHaveLength(1);
+    expect(host.finals).toHaveLength(1);
+  });
+
+  it('counts a failure BullMQ will retry without reporting it', async () => {
+    const host = new Host(async () => 'ok');
+    const d = deps();
+
+    await reportUnrunFailure(
+      host,
+      fakeJob({ attemptsMade: 1 }),
+      new Error('cannot store result'),
+      d,
+    );
+
+    expect(d.metrics.jobFailed).toHaveBeenCalledWith({
+      queue: 'mail',
+      job: 'send',
+      final: false,
+      reason: 'error',
+    });
+
+    expect(d.reports).toHaveLength(0);
+    expect(host.finals).toHaveLength(0);
   });
 });
