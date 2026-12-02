@@ -1,0 +1,88 @@
+---
+title: Timeouts and cancellation
+description: Every job attempt and every sweep tick has a timeout and an AbortSignal; how to write a handler that stops when it should, and what happens to one that does not.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import fetcher from '../../../../snippets/fetch.worker.ts?raw';
+
+BullMQ lets a handler run forever. A call that never returns (a socket with no timeout, a lock that
+is never released) holds its worker slot until the process dies, and a few of them stop a queue. So
+every queue policy carries a `timeout`, every sweep has one, and every run gets an `AbortSignal`.
+
+## The policy's timeout
+
+```ts
+timeout: Duration // at most MAX_JOB_TIMEOUT ('24h')
+```
+
+`timeout` is required, like `attempts`: a policy without it does not compile, and `defineQueue`
+throws at boot for callers without types. It bounds one attempt, not the job's whole life with its
+retries and backoff.
+
+Pick the longest time a healthy attempt can take, with room: a mail send that normally takes 300 ms
+can have `'30s'`. Work that is long on purpose writes a long timeout. The ceiling is
+`MAX_JOB_TIMEOUT` (one day), and `timeout: MAX_JOB_TIMEOUT` is the documented way to say "as long as
+allowed". A job that needs more than a day is a batch to split into smaller jobs.
+
+## What happens at the timeout
+
+1. The job's `signal` aborts. Its `reason` is a `JobTimeoutError`.
+2. The runtime stops waiting for the handler, whether or not it listens: the worker slot is free at
+   once.
+3. The attempt fails with the `JobTimeoutError`. It is retried per the policy like any other
+   failure, and on the last attempt it is a final failure: the metric (`reason: 'timeout'`), the
+   error reporter and `onFinalFailure`.
+
+A `classify()` that returns `'fatal'` for a `JobTimeoutError` fails the job at once instead.
+
+## Writing a handler that stops
+
+Pass `job.signal` to every call that accepts one. Node's `fetch`, most HTTP clients, database
+drivers with a cancel option and `setTimeout` from `node:timers/promises` all do.
+
+<Code code={fetcher.trimEnd()} lang="ts" title="fetch.worker.ts" />
+
+For a loop over many items, check `job.signal.throwIfAborted()` between items, so an abort stops
+the loop at the next step instead of after the last one.
+
+## A handler that ignores its signal
+
+The runtime does not hold the slot for a handler that ignores its signal; it cannot stop JavaScript
+that does not stop itself. That handler keeps running in the background until it settles, and its
+result is discarded. Meanwhile the retry (or, at shutdown, another worker) runs the same job, so
+**the two overlap**.
+
+So handlers must honour the signal and be idempotent: safe to run twice, and safe to run twice at
+the same time. Retries already require the first; the second is what a lingering handler adds.
+
+When a handler has not settled 5 seconds after its signal aborted, the runtime logs a warning that
+names the queue, the job name, the job id and the worker class. Treat that warning as a bug in the
+handler: find the call that does not take the signal.
+
+## Shutdown
+
+At the drain timeout of [graceful shutdown](/jobs/guides/shutdown/), every running job's signal
+aborts with a `JobShutdownError`, and the job is handed back to the queue at once, without spending
+an attempt. Another replica (or this app's next boot) runs it again as the same attempt. The same
+overlap rule applies to a handler that ignores the abort.
+
+## Sweeps
+
+Every sweep tick is bounded too. `@Sweep(name, schedule, { timeout })` sets it for one sweep, and
+`sweeps.timeout` in the module options sets the default for the others (15 minutes unless set, at
+most `MAX_JOB_TIMEOUT`). The tick's `ctx.signal` aborts at the timeout, and the tick fails as a
+timeout (`sweepFailed(name, 'timeout')`, reported, passed to `sweeps.onError`); the next tick runs as
+scheduled.
+
+Each sweep has a slot of its own (`sweeps.concurrency` defaults to the number of declared sweeps),
+so one slow sweep never delays the others. A tick of a sweep that is still running in this process
+is skipped with a warning instead of taking a second slot. See [Sweeps](/jobs/guides/sweeps/).
+
+## Stalled jobs
+
+A different failure: the worker died, or blocked its event loop long enough to lose the job's lock.
+BullMQ's stalled check puts the job back (counted by `jobStalled`), and past `maxStalledCount` (1)
+it fails the job without calling `handle()`. That failure is still counted
+(`reason: 'stalled'`), reported and passed to `onFinalFailure`, once. See
+[Workers](/jobs/guides/workers/#final-failures).

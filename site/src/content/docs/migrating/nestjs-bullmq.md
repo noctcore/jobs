@@ -38,6 +38,7 @@ export class MailProcessor extends WorkerHost {
 export const mail = defineQueue<MailJobs>('mail', {
   attempts: 5,
   backoff: expo('2s'),
+  timeout: '30s',
   keep: { completed: '1d', failed: '14d' },
   concurrency: 10,
 });

@@ -6,13 +6,14 @@ description: '@Sweep runs a method on a cron or an interval, once per tick acros
 import { Code } from '@astrojs/starlight/components';
 import sweeps from '../../../../snippets/maintenance.sweeps.ts?raw';
 
-`@Sweep(name, schedule)` goes on a method of any singleton provider. The schedule is
-`{ cron, tz }` or `{ every }`.
+`@Sweep(name, schedule, options?)` goes on a method of any singleton provider. The schedule is
+`{ cron, tz }` or `{ every }`; `options.timeout` bounds one tick.
 
 <Code code={sweeps.trimEnd()} lang="ts" title="maintenance.sweeps.ts" />
 
-The method receives a `SweepContext`: the sweep's `name`, `scheduledAt` (when this tick was due) and
-the `jobId` of the BullMQ job that carried the tick. Use `scheduledAt` rather than `new Date()`, so
+The method receives a `SweepContext`: the sweep's `name`, `scheduledAt` (when this tick was due),
+the `jobId` of the BullMQ job that carried the tick, and a `signal` that aborts at the tick's
+timeout or at shutdown. Use `scheduledAt` rather than `new Date()`, so
 a tick that runs late still works on the window it was scheduled for.
 
 ## Once per tick, however many replicas
@@ -52,10 +53,24 @@ During a rolling deploy, an old replica that boots after a new one re-adds the s
 and the next new boot removes them again. If a renamed sweep must never run twice, deploy the rename
 when no old replica can still start.
 
+## Timeouts and isolation
+
+Every tick is bounded: `@Sweep('rebuild-index', { cron: '0 4 * * *', tz: 'UTC' }, { timeout: '2h' })`
+sets it for one sweep, and `sweeps.timeout` sets the default for the others (15 minutes). At the
+timeout `ctx.signal` aborts and the tick fails as a timeout; the next tick runs as scheduled. Pass
+`ctx.signal` to the calls the sweep makes, so the work stops with the tick.
+
+Each sweep has a slot of its own: `sweeps.concurrency` defaults to the number of declared sweeps,
+so a slow or hung sweep never delays the others on a replica. A tick of a sweep whose previous tick
+is still running in this process is skipped with a warning instead of taking a second slot. Two
+replicas can still run two ticks of one sweep at the same time when a tick outlasts the interval, so
+keep sweeps idempotent. A lower `sweeps.concurrency` lets sweeps queue behind each other again.
+
 ## Failures
 
-The method does not need its own `try`/`catch`. A failure is counted (`sweepFailed`), reported to
-the error reporter, passed to `sweeps.onError` and logged; the next tick is the retry.
+The method does not need its own `try`/`catch`. A failure or a timeout is counted
+(`sweepFailed(name, reason)`), reported to the error reporter, passed to `sweeps.onError` and
+logged; the next tick is the retry.
 
 A sweep that silently stops is worse than one that fails, so the runtime also records a
 last-success timestamp. With [Prometheus](/jobs/guides/telemetry/) it is
@@ -67,6 +82,7 @@ failures alone.
 | Option | Default | |
 | --- | --- | --- |
 | `sweeps.queue` | `jobs-sweeps` | The queue that carries the ticks. One per app |
-| `sweeps.concurrency` | `1` | Sweeps one process runs at once |
+| `sweeps.concurrency` | the number of sweeps | Ticks one process runs at once; one slot per sweep by default |
+| `sweeps.timeout` | `'15m'` | Tick timeout for sweeps that set none, at most `MAX_JOB_TIMEOUT` |
 | `sweeps.reconcile` | `true` | Remove schedulers no sweep declares at boot |
 | `sweeps.onError` | none | Called after a sweep fails |

@@ -23,18 +23,20 @@ Underneath it is still BullMQ: the same Redis keys, the same `Queue`, `Worker` a
 | The password, username, db or TLS in `REDIS_URL` is dropped when a connection is built from host and port | Every connection is parsed from the whole URL; `rediss://` turns TLS on. |
 | Retries without jitter turn one outage into a synchronised storm | A retrying policy needs a backoff from `expo()` or `fixed()`, jittered by default; a hand-written object or zero jitter does not compile. [Policies](/jobs/guides/queues-and-policies/) |
 | Unbounded retries, or `attempts` read from config as any number | `attempts` is a literal from 2 to 20, or `'once'`. |
+| A handler that never returns holds its worker slot forever | `timeout` is required; past it `job.signal` aborts, the slot is freed and the attempt is retried. [Timeouts](/jobs/guides/timeouts/) |
 | `removeOnComplete: false` (or forgetting it) fills Redis | Retention for completed and failed jobs is required and always has an age. |
 | A dedupe built on a caller `jobId` stops working once the job is removed | Every `add()` must choose a dedupe; caller jobIds do not exist; keys are hashed and a colon is refused. [Dedupe](/jobs/guides/dedupe/) |
 | Mixed units: backoff in ms, retention age in seconds | Every duration is written with its unit (`'2s'`, `'14d'`) and converted where BullMQ reads it. |
 | A worker loses the request id and the trace of the request that enqueued the job | `add()` stamps a context envelope; the worker validates it, re-enters it and opens a span. [Telemetry](/jobs/guides/telemetry/) |
-| A failure alert fires on every attempt, or never | `onFinalFailure` and the error reporter run once, on the attempt that ends the job. [Workers](/jobs/guides/workers/) |
+| A failure alert fires on every attempt, or never | `onFinalFailure` and the error reporter run once, on the attempt that ends the job, including a job that stalled too often. [Workers](/jobs/guides/workers/) |
 | A bug that no retry can fix spends every attempt | `classify()` or `fatal()` fails the job at once. |
 | A provider's 429 is retried as a failure and burns attempts | `throw await this.pauseQueue(ms)` pauses the queue and hands the job back without spending an attempt. |
 | A cron runs once per replica | Sweeps are BullMQ job schedulers: one job per tick, however many replicas upsert them. [Sweeps](/jobs/guides/sweeps/) |
 | A renamed or deleted sweep keeps firing from Redis | At boot the sweeps queue is reconciled: schedulers no sweep declares are removed. |
 | A cron moves with the server's time zone | `cron` needs `tz`. |
 | A failing sweep is noticed weeks later | A failure counter, a last-success timestamp and an `onError` hook. |
-| A deploy kills jobs halfway | `installGracefulShutdown` drains workers (bounded) before the app closes. [Shutdown](/jobs/guides/shutdown/) |
+| One hung sweep stops every other sweep | Every tick has a timeout, and each sweep has a slot of its own. |
+| A deploy kills jobs halfway | `installGracefulShutdown` drains workers (bounded) before the app closes, and hands back the jobs still running at the drain timeout. [Shutdown](/jobs/guides/shutdown/) |
 
 Each row has a test in the repository: unit tests for the types and the pure parts, and
 integration suites against a real Redis for outages, retries, dedupe, pauses, sweeps and shutdown.

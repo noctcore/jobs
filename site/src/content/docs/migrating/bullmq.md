@@ -17,6 +17,7 @@ The Redis keys are BullMQ's own, so existing queues keep their jobs. Move one qu
 | `connection: { host, port }` | `redisUrl` |
 | `{ removeOnComplete: true }` | `keep: { completed: '1h', failed: '14d' }` |
 | `{ attempts: 3, backoff: { type: 'exponential', delay: 1000 } }` | `attempts: 3, backoff: expo('1s')` (jittered) |
+| No limit on how long a processor runs | `timeout: '30s'` (required), with `job.signal` aborting past it |
 
 ## Two differences to plan for
 
@@ -28,7 +29,7 @@ The Redis keys are BullMQ's own, so existing queues keep their jobs. Move one qu
 ## Steps for one queue
 
 1. Write the queue's `defineQueue` with the attempts, backoff and retention it has today, made
-   explicit. Keep the same queue name and `prefix`.
+   explicit, plus a `timeout` for one attempt (the longest a healthy run takes, with room). Keep the same queue name and `prefix`.
 2. Replace its `add()` calls, choosing a dedupe for each. Where the old code passed a `jobId` for
    uniqueness, `dedupe.until(key)` is the closest match.
 3. Move the processor into a `JobHost` class and its `failed` listener into `onFinalFailure`.

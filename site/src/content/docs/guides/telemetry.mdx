@@ -21,9 +21,15 @@ Pass it as `JobsModule.forRoot({ redisUrl, telemetry })`.
 | Metric | Type | Labels |
 | --- | --- | --- |
 | `jobs_job_duration_seconds` | histogram | `queue`, `job`, `ok` |
-| `jobs_job_failures_total` | counter | `queue`, `job`, `final` |
-| `jobs_sweep_failures_total` | counter | `sweep` |
+| `jobs_job_failures_total` | counter | `queue`, `job`, `final`, `reason` |
+| `jobs_job_stalls_total` | counter | `queue`, `job` |
+| `jobs_sweep_failures_total` | counter | `sweep`, `reason` |
 | `jobs_sweep_last_success_timestamp_seconds` | gauge | `sweep` |
+
+`reason` is `error` (the handler threw), `timeout` (it ran past its timeout) or `stalled` (its
+worker died or lost the lock too often and BullMQ failed it); the set of reasons may grow in a minor
+release. `jobs_job_stalls_total` counts stalls BullMQ retried; a steady rate means workers die or
+block their event loop mid-job.
 
 The default buckets reach five minutes, since jobs may take minutes. Alert on final failures and on
 the age of a sweep's last success; a retried failure that later succeeded is not an incident.

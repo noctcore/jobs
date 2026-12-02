@@ -18,7 +18,8 @@ A worker is a class with a `handle()` method. Construct it with fakes for its de
 <Code code={unit.trimEnd()} lang="ts" title="mail.worker.test.ts" />
 
 The job object is typed, so a payload that drifted from the queue's job map fails to compile in the
-test too. `raw` is the BullMQ job; leave it as a stub unless the handler reads it.
+test too. `raw` is the BullMQ job; leave it as a stub unless the handler reads it. Pass a fresh
+`AbortController`'s `signal`, and abort it to test how the handler stops at a timeout.
 
 ## Policy mistakes fail early
 
@@ -47,7 +48,7 @@ Useful handles on `JobsRuntime` (inject it, or `app.get(JobsRuntime)`):
 | --- | --- |
 | `whenSweepsScheduled()` | Resolves once the sweep schedulers are in Redis and stale ones are removed |
 | `scheduledSweeps` | The sweeps scheduled at boot, by name |
-| `drain(timeoutMs?)` | Stops the workers and waits for running jobs; resolves to the drained and abandoned queues |
+| `drain(timeoutMs?)` | Stops the workers and waits for running jobs, aborting and handing back those still running at the timeout; resolves to the drained and abandoned queues |
 | `queue(definition)` | The `JobQueue` for a definition, without going through DI |
 
 For a test that only enqueues, set `workers: false` so no worker picks the job up before you

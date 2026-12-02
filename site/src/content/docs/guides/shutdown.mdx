@@ -15,7 +15,8 @@ running when its database connection closes fails half done.
 
 1. **Drain the workers.** They stop taking jobs and wait for the running ones, bounded by
    `drainTimeoutMs` (20 s by default). This comes before `app.close()`, because Nest runs the other
-   modules' destroy hooks in an order no provider controls.
+   modules' destroy hooks in an order no provider controls. At the drain timeout the jobs still
+   running are aborted and handed back (below).
 2. **`app.close()`.** Every Nest hook, the HTTP server, and the jobs runtime's own shutdown, which
    closes the queues and then the producer connection.
 3. **Flush** telemetry with your `flush` function (the last jobs' spans and events included). It is
@@ -26,8 +27,21 @@ running when its database connection closes fails half done.
 The whole sequence runs within `deadlineMs` (25 s by default), below the usual grace period. Past it
 the process flushes and exits non-zero instead of being killed mid-flush.
 
-A job still running at the drain timeout is abandoned. BullMQ's stalled-job check gives it to
-another worker, so handlers should be safe to run again (which retries already require).
+## Jobs still running at the drain timeout
+
+At the drain timeout every running job's `signal` aborts with a `JobShutdownError`, and the job is
+moved back to the queue at once, without spending an attempt: another replica, or this app's next
+boot, runs it again as the same attempt. Sweep ticks are handed back the same way. `drain()` reports
+those queues under `abandoned`.
+
+The runtime does not wait for a handler that ignores the abort; it keeps running in the background
+while the process shuts down, and may overlap the run on the other replica. Handlers must honour
+`job.signal` and be safe to run again, even at the same time; a warning naming the job is logged
+when a handler has not stopped 5 seconds after its abort. See
+[Timeouts and cancellation](/jobs/guides/timeouts/).
+
+When the hand-back itself fails (the job's lock is already gone), BullMQ's stalled-job check
+returns the job to the queue instead.
 
 :::caution
 Use `installGracefulShutdown` instead of `app.enableShutdownHooks()`, never together with it: two

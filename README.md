@@ -91,6 +91,7 @@ export type MailJobs = {
 export const mail = defineQueue<MailJobs>('mail', {
   attempts: 5,
   backoff: expo('2s'), // 2s, 4s, 8s, 16s, each with jitter
+  timeout: '30s', // per attempt; job.signal aborts past it
   keep: { completed: '1d', failed: '14d' },
   concurrency: 10,
   pace: { max: 50, per: '1s' }, // across every replica
@@ -185,18 +186,21 @@ await app.listen(3000);
 | The password, username, db or TLS in `REDIS_URL` is dropped when a connection is built from host and port | Every connection is parsed from the whole URL; `rediss://` turns TLS on | `redis-url.test.ts`, `redis-auth.int.test.ts` |
 | Retries without jitter turn one outage into a synchronised storm | A retrying policy needs a backoff from `expo()` or `fixed()`, jittered by default; a hand-written object or zero jitter does not compile | `policy.test.ts`, `retry.int.test.ts` |
 | Unbounded retries, or `attempts` read from config as any number | `attempts` is a literal from 2 to 20, or `'once'` | `policy.test.ts` |
+| A handler that never returns holds its worker slot forever | `timeout` is required (at most a day); past it `job.signal` aborts, the slot is freed and the attempt fails with a `JobTimeoutError`, retried per the policy | `policy.test.ts`, `timeouts.int.test.ts` |
 | `removeOnComplete: false` (or forgetting it) fills Redis | Retention for completed and failed jobs is required and always has an age | `policy.test.ts` |
 | A dedupe built on a caller `jobId` stops working once the job is removed | Every `add()` must choose a dedupe; caller jobIds do not exist; keys are hashed and a colon is refused | `dedupe.test.ts`, `dedupe.int.test.ts` |
 | Mixed units: backoff in ms, retention age in seconds | Every duration is written with its unit (`'2s'`, `'14d'`) and converted where BullMQ reads it | `duration.test.ts` |
 | A worker loses the request id and the trace of the request that enqueued the job | `add()` stamps a context envelope (your hook plus W3C trace headers); the worker validates it, re-enters it and opens a span | `job-context.test.ts`, `job-runner.test.ts` |
 | A failure alert fires on every attempt, or never | `onFinalFailure` and the error reporter run once, on the attempt that ends the job | `retry.int.test.ts` |
+| A job whose worker died mid-run fails silently | A job BullMQ fails for stalling too often is counted, reported and passed to `onFinalFailure` like any final failure; retried stalls are counted and logged | `stalled.int.test.ts` |
 | A bug that no retry can fix spends every attempt | `classify()` or `UnrecoverableError` (`fatal()`) fails the job at once | `retry.int.test.ts` |
 | A cron runs once per replica | Sweeps are BullMQ job schedulers: one job per tick, however many replicas upsert them | `sweeps.int.test.ts` |
 | A renamed or deleted sweep keeps firing from Redis | At boot the sweeps queue is reconciled: schedulers no sweep declares are removed | `sweeps.int.test.ts` |
 | A cron moves with the server's time zone | `cron` needs `tz` | `decorators.test.ts` (types) |
 | A failing sweep is noticed weeks later | A failure counter, a last-success timestamp and an `onError` hook | `sweeps.int.test.ts` |
+| One hung sweep stops every other sweep on a replica | Every tick has a timeout, and each sweep has a slot of its own | `timeouts.int.test.ts` |
 | A provider's 429 is retried as a failure and burns attempts | `throw await this.pauseQueue(ms)` pauses the queue and hands the job back without spending an attempt; a shorter pause never cuts a longer one | `queue-pause.test.ts`, `pause.int.test.ts` |
-| A deploy kills jobs halfway | `installGracefulShutdown` drains workers (bounded) before the app closes, then closes the queues and the producer | `shutdown.test.ts`, `shutdown.int.test.ts` |
+| A deploy kills jobs halfway | `installGracefulShutdown` drains workers (bounded) before the app closes, then closes the queues and the producer; jobs still running at the drain timeout are aborted and handed back without spending an attempt | `shutdown.test.ts`, `shutdown.int.test.ts`, `timeouts.int.test.ts` |
 
 ## API
 
@@ -217,10 +221,11 @@ A global module. `forFeature([queues])` makes each queue injectable with `@Injec
 | `telemetry` | none | `{ metrics, tracing, errors }`, see below |
 | `context` | none | A `JobContextHook` that carries your request context into workers |
 | `sweeps.queue` | `jobs-sweeps` | One per app |
-| `sweeps.concurrency` | `1` | Sweeps one process runs at once |
+| `sweeps.concurrency` | the number of sweeps | Ticks one process runs at once; one slot per sweep |
+| `sweeps.timeout` | `'15m'` | Tick timeout for sweeps that set none |
 | `sweeps.reconcile` | `true` | Remove schedulers no sweep declares |
 | `sweeps.onError` | none | Called after a sweep fails |
-| `shutdown.drainTimeoutMs` | `20000` | How long draining waits for running jobs |
+| `shutdown.drainTimeoutMs` | `20000` | How long draining waits before running jobs are aborted and handed back |
 
 ### `defineQueue<Jobs>(name, policy)`
 
@@ -230,6 +235,7 @@ defineQueue<Jobs>(name, {
   // or
   attempts: 'once',
 
+  timeout: Duration,                                 // one attempt, at most MAX_JOB_TIMEOUT ('24h')
   keep: { completed: Retention, failed: Retention }, // Retention = '1d' | { age: '1d', count?: 1000 }
   concurrency: number,                               // per worker process
   pace?: { max, per } | paceFrom({ inject, useFactory }),
@@ -239,7 +245,7 @@ defineQueue<Jobs>(name, {
 Names may hold letters, digits, `.`, `_` and `-`. What does not compile: `attempts: 50`,
 `attempts: someNumber`, retries without a backoff, `{ type: 'exponential', delay: 1000 }` written by
 hand, `keep: { completed: false }`, `keep: { completed: { count: 100 } }` (no age), and a missing
-`keep` or `concurrency`. The same rules are checked at runtime for callers without types.
+`timeout`, `keep` or `concurrency`. A timeout past `MAX_JOB_TIMEOUT` throws at boot. The same rules are checked at runtime for callers without types.
 
 `paceFrom` resolves a pace through Nest DI at boot, for limits that come from configuration.
 
@@ -270,19 +276,27 @@ the key. `dedupe.until` ends when the job completes or fails for good, whatever 
 One worker class per queue, a singleton that extends `JobHost<typeof queue>`.
 
 - `handle(job)`: `job.name` narrows `job.data`. `job.attempt`, `job.maxAttempts`, `job.context`
-  (the producer's context) and `job.raw` (the BullMQ job) are there too.
-- `onFinalFailure(job, error)`: once, when the job fails for good. A throw in it is logged and
-  ignored.
+  (the producer's context), `job.signal` and `job.raw` (the BullMQ job) are there too.
+- `job.signal` aborts at the queue's `timeout` (reason `JobTimeoutError`) or at the drain timeout
+  (`JobShutdownError`). Pass it to every call that takes one. The runtime stops waiting at the
+  abort either way, so a handler that ignores it keeps running beside the retry: handlers must
+  honour the signal and be idempotent. A warning names a handler still running 5 s after its abort.
+- `onFinalFailure(job, error)`: once, when the job fails for good: its last attempt threw or timed
+  out, the error was fatal, or it stalled more often than BullMQ allows (its worker died or lost
+  the lock). A throw in it is logged and ignored.
 - `classify(error)`: return `'fatal'` for errors that a retry cannot fix. `fatal(message)` builds an
   `UnrecoverableError` you can throw directly.
 - `throw await this.pauseQueue(ms)`: for a downstream that said "not now". The queue stops for at
   least `ms` across every replica, and the job goes back without spending an attempt.
 - `this.logger`: a Nest logger named after the class.
 
-### `@Sweep(name, { cron, tz } | { every })`
+### `@Sweep(name, { cron, tz } | { every }, { timeout? })`
 
-On any singleton provider method. The name is the scheduler id. A failure is counted, reported,
-passed to `sweeps.onError` and logged; the next tick is the retry. Sweeps run on replicas that run
+On any singleton provider method. The name is the scheduler id. A failure or a timeout is counted,
+reported, passed to `sweeps.onError` and logged; the next tick is the retry. Every tick is bounded
+by `timeout` (default `sweeps.timeout`, 15 minutes) and `ctx.signal` aborts at it. Each sweep has a
+slot of its own, and a tick of a sweep still running in this process is skipped, so one slow sweep
+never delays the others. Sweeps run on replicas that run
 workers; every replica schedules them, which is harmless.
 
 During a rolling deploy, an old replica that boots after a new one re-adds the schedulers it knows,
@@ -300,8 +314,8 @@ limit at the same time cannot shorten each other's pause.
 `installGracefulShutdown(app, { flush?, drainTimeoutMs?, deadlineMs?, signals? })` handles SIGTERM
 and SIGINT: it drains the workers (running jobs finish, no new ones start, bounded by
 `drainTimeoutMs`), then calls `app.close()`, then `flush`, all within `deadlineMs` (25 s), then
-re-raises the signal. A job still running at the drain timeout is abandoned and BullMQ's stalled
-check gives it to another worker. Use it instead of `app.enableShutdownHooks()`, not together with
+re-raises the signal. A job still running at the drain timeout is aborted (`job.signal` fires)
+and handed back to the queue without spending an attempt; another worker runs it. Use it instead of `app.enableShutdownHooks()`, not together with
 it. `shutdownGracefully(app, options)` runs the same sequence without touching signals.
 
 ### Telemetry
@@ -322,7 +336,7 @@ import {
 JobsModule.forRoot({
   redisUrl,
   telemetry: {
-    // jobs_job_duration_seconds, jobs_job_failures_total, jobs_sweep_failures_total,
+    // jobs_job_duration_seconds, jobs_job_failures_total, jobs_job_stalls_total, jobs_sweep_failures_total,
     // jobs_sweep_last_success_timestamp_seconds. The cast is needed in 0.1.0: PromClientLike
     // types `registers` more loosely than prom-client 15 does.
     metrics: prometheusMetrics(promClient as unknown as PromClientLike),
