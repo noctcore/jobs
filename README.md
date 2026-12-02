@@ -72,7 +72,8 @@ bun add @noctcore/jobs bullmq ioredis
 ```
 
 Peers: `@nestjs/common` and `@nestjs/core` 11 or 12, `bullmq` 6.3 or later (below 7), `ioredis` 5
-or 6. Node 22 or later. Redis must run with `maxmemory-policy noeviction`, as BullMQ requires.
+(below 6: ioredis 6 is not supported until an app needs it). Node 22 or later. Redis must run with
+`maxmemory-policy noeviction`, as BullMQ requires.
 
 ## Quick start
 
@@ -209,6 +210,7 @@ A global module. `forFeature([queues])` makes each queue injectable with `@Injec
 | Option | Default | |
 |---|---|---|
 | `redisUrl` | required | `redis://user:pass@host:6379/2`, or `rediss://` for TLS |
+| `connection` | none | `{ tls: { ca, cert, key, servername, rejectUnauthorized } }` on top of `redisUrl`; Sentinel and Cluster are refused |
 | `prefix` | `bull` | BullMQ's key prefix. Never use ioredis's `keyPrefix` with BullMQ |
 | `workers` | `true` | `false` on replicas that only enqueue |
 | `producer.commandTimeoutMs` | `3000` | Bound on one Redis command and on one `add()` |

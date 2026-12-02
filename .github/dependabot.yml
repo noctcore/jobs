@@ -49,6 +49,10 @@ updates:
       # newest Node release.
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
+      # The peer range is ioredis 5 only until an app moves to 6 (see the
+      # connections guide); a 6.x update would fail the typecheck.
+      - dependency-name: ioredis
+        update-types: ['version-update:semver-major']
     labels: [dependencies]
     assignees: [Shironex]
     commit-message:

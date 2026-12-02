@@ -96,7 +96,7 @@ jobs:
       - run: bun run test:integration
 
   # The package declares NestJS >=11 <13, BullMQ >=6.3.0 <7 and ioredis
-  # >=5.4.0 <7 as peers. The jobs above run the newest (the dev dependencies);
+  # >=5.4.0 <6 as peers. The jobs above run the newest (the dev dependencies);
   # this one installs the oldest each range allows and runs the typecheck, the
   # unit tests and the integration suite against them.
   peer-floor:
