@@ -4,7 +4,6 @@ import type { INestApplicationContext } from '@nestjs/common';
 import { afterEach, expect, it } from 'vitest';
 
 import {
-  ENVELOPE_KEY,
   JobHost,
   Worker,
   dedupe,
@@ -31,6 +30,7 @@ import {
  * queue; this one reads the envelope back out of Redis.
  */
 
+// The reserved envelope key is part of the persisted format, not of the public API.
 type Jobs = { task: { n: number } };
 
 const work = defineQueue<Jobs>('context-tracing', {
@@ -121,7 +121,7 @@ describeRedis('context hook and tracing round trip on a real Redis', () => {
 
       expect(stored['n']).toBe(7);
 
-      expect(stored[ENVELOPE_KEY]).toEqual({
+      expect(stored['_jobs']).toEqual({
         v: 1,
         ctx: { requestId: 'req-1', tenant: 't-9' },
         trace: { traceparent },

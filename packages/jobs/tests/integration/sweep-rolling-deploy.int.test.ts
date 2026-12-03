@@ -49,7 +49,9 @@ async function boot(sweepName: string, ran: string[]): Promise<void> {
 }
 
 describeRedis('a renamed sweep during a rolling deploy', () => {
-  it('follows the documented sequence: the new boot drops the old name, a late old boot takes the schedulers back, the next new boot drops them again', async () => {
+  // Pins current behaviour: a late old replica removes the new name (sweeps.mdx
+  // describes this under "Renamed and deleted sweeps").
+  it('each boot reconciles to its own sweeps: a late old replica removes the new name, the next new boot removes the old one', async () => {
     prefix = uniquePrefix();
 
     const ran: string[] = [];
