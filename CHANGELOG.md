@@ -4,6 +4,46 @@
 
 Each package has its own version. Each section is one publish run, named by its date, with every package and version it published. The same notes are on the [docs site](https://noctcore.github.io/jobs/changelog/) and in the GitHub release of each run.
 
+## 2026-12-03
+
+Published `@noctcore/jobs` 0.2.0.
+
+### Behaviour changes and actions needed
+
+- `@noctcore/jobs`: Fail fast on configuration, and accept TLS settings. ([#21](https://github.com/noctcore/jobs/pull/21), [docs](https://noctcore.github.io/jobs/guides/connections/))
+
+  **Behaviour change:** the `ioredis` peer range is now `>=5.4.0 <6` (it was `>=5.4.0 <7`). ioredis 6 fails the typecheck of this package and was never tested.
+
+  **Action needed:** stay on ioredis 5 until a later release supports 6.
+
+  <details><summary>Details</summary>
+
+  - A sweep with an invalid cron pattern or an unknown time zone now fails the boot with an error that names the sweep, the field and the value. Before, it was retried as if Redis were down, so the app booted after 5 s with a "Redis did not answer" warning and every sweep declared after the bad one was never scheduled. A pattern that can never fire is refused too.
+  - `prometheusMetrics(promClient)` compiles against the real `prom-client` 15 module without a cast. The `registers` option is now typed `readonly object[]` (it was `unknown[]`).
+  - New `connection` option beside `redisUrl`: `connection.tls` takes `ca`, `cert`, `key`, `passphrase`, `servername` and `rejectUnauthorized`, validated at boot and applied to the producer and every worker connection. `redisUrl` alone works as before. Sentinel and Cluster settings are refused with an error that gives the reason, and are documented non-goals. New exports: `resolveConnection`, `describeConnection` and the `RedisConnectionOptions`, `RedisTlsOptions` and `PemInput` types.
+
+  </details>
+
+- `@noctcore/jobs`: Bound every job attempt and sweep tick with a timeout, hand running jobs back at shutdown, and report every final failure exactly once, stalled jobs included. ([#22](https://github.com/noctcore/jobs/pull/22), [docs](https://noctcore.github.io/jobs/guides/timeouts/))
+
+  **Behaviour change:** `timeout` is now required in every queue policy; a policy without it does not compile and throws at boot. A handler that never returns used to hold its worker slot until the process died; past the timeout the job's new `signal` aborts, the slot is freed, and the attempt fails with a `JobTimeoutError` that is retried per the policy like any other failure. At the drain timeout, running jobs and sweep ticks are aborted and handed back to the queue without spending an attempt, instead of being abandoned to come back as stalled. `sweeps.concurrency` now defaults to the number of declared sweeps instead of 1, and a tick of a sweep whose previous tick is still running in the same process is skipped with a warning. `prometheusMetrics` adds a `reason` label to `jobs_job_failures_total` and `jobs_sweep_failures_total`, so each existing series splits by reason.
+
+  **Action needed:** add `timeout` to every `defineQueue` policy, the longest time a healthy attempt can take with room (for example `timeout: '30s'`); until you know, `timeout: MAX_JOB_TIMEOUT` (one day) is the closest to the old unbounded behaviour. Pass `job.signal` to the calls a handler makes (`fetch(url, { signal: job.signal })`) and keep handlers idempotent: a handler that ignores the signal keeps running beside the retry, and a warning names any handler still running 5 seconds after its abort. Test code that builds a `JobOf<...>` by hand needs a `signal` too. Set `sweeps.concurrency: 1` to keep the old serial sweeps. In alerts and dashboards that match the failure series exactly, aggregate the reason away (`sum without (reason) (...)` or `sum by (queue, job, final) (...)`) or use the new label.
+
+  <details><summary>Details</summary>
+
+  - `JobRun.signal` and `SweepContext.signal`: an `AbortSignal` that aborts at the timeout (reason `JobTimeoutError`) or at shutdown's drain timeout (reason `JobShutdownError`). `DrainResult.abandoned` still lists the queues whose jobs were handed back.
+  - Sweeps: every tick has a timeout, `@Sweep(name, schedule, { timeout })` per sweep or `sweeps.timeout` for the rest (default `'15m'`, exported as `DEFAULT_SWEEP_TIMEOUT`). A timed-out tick is counted, reported and passed to `sweeps.onError`; the next tick runs as scheduled.
+  - Fix: a job BullMQ fails for stalling more often than `maxStalledCount` allows (its worker died or lost the lock mid-run) used to reach the failed set uncounted and unreported. It now goes through the final-failure path: `jobFailed({ final: true, reason: 'stalled' })`, the error reporter and `onFinalFailure`, exactly once. Stalls BullMQ retries are logged and counted by the new optional `JobsMetrics.jobStalled`.
+  - Fix: failures are now counted and reported from the worker's `failed` event, after BullMQ stored them, instead of when `handle()` threw. A worker that lost the job's lock used to report a final failure BullMQ then refused to store; the job ran again and could be reported a second time, or succeed after `onFinalFailure` had run. Now each final failure is reported exactly once, and a failure followed by a successful rerun reports nothing. `onFinalFailure` and the error reporter run after the attempt's span has ended. Failed sweep ticks follow the same rule: `sweepFailed`, the error reporter and `sweeps.onError` run once per failure BullMQ stored. `drain()` waits (within the drain timeout, and at least 1 s) for the report and `onFinalFailure` of a job that failed in the drain window, and logs those that did not finish. A throwing `jobFailed` metric no longer skips the report and the hook. Reporting is at most once: a failure whose stored reply BullMQ never received is not reported.
+  - Metrics: `jobFailed` labels gain `reason` (`'error' | 'timeout' | 'stalled'`, exported as `FailureReason`; the union may grow in a minor release), and `sweepFailed(sweep, reason)` gets a second argument. `prometheusMetrics` registers `job_stalls_total{queue,job}`. A custom `JobsMetrics` that reads these labels can now tell timeouts and stalls apart from errors.
+
+  </details>
+
+### Fixes
+
+- `@noctcore/jobs`: Point the package homepage and README at the new [docs site](https://noctcore.github.io/jobs/). ([#5](https://github.com/noctcore/jobs/pull/5))
+
 ## 2026-11-21
 
 Published `@noctcore/jobs` 0.1.0.

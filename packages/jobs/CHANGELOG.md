@@ -1,5 +1,27 @@
 # @noctcore/jobs
 
+## 0.2.0
+
+Release notes for the publish run with this version, with every package it published and the full text of each entry: [2026-12-03](https://github.com/noctcore/jobs/releases/tag/2026-12-03).
+
+### Minor Changes
+
+- Fail fast on configuration, and accept TLS settings. ([#21](https://github.com/noctcore/jobs/pull/21), [docs](https://noctcore.github.io/jobs/guides/connections/))
+
+  **Behaviour change:** the `ioredis` peer range is now `>=5.4.0 <6` (it was `>=5.4.0 <7`). ioredis 6 fails the typecheck of this package and was never tested.
+
+  **Action needed:** stay on ioredis 5 until a later release supports 6.
+
+- Bound every job attempt and sweep tick with a timeout, hand running jobs back at shutdown, and report every final failure exactly once, stalled jobs included. ([#22](https://github.com/noctcore/jobs/pull/22), [docs](https://noctcore.github.io/jobs/guides/timeouts/))
+
+  **Behaviour change:** `timeout` is now required in every queue policy; a policy without it does not compile and throws at boot. A handler that never returns used to hold its worker slot until the process died; past the timeout the job's new `signal` aborts, the slot is freed, and the attempt fails with a `JobTimeoutError` that is retried per the policy like any other failure. At the drain timeout, running jobs and sweep ticks are aborted and handed back to the queue without spending an attempt, instead of being abandoned to come back as stalled. `sweeps.concurrency` now defaults to the number of declared sweeps instead of 1, and a tick of a sweep whose previous tick is still running in the same process is skipped with a warning. `prometheusMetrics` adds a `reason` label to `jobs_job_failures_total` and `jobs_sweep_failures_total`, so each existing series splits by reason.
+
+  **Action needed:** add `timeout` to every `defineQueue` policy, the longest time a healthy attempt can take with room (for example `timeout: '30s'`); until you know, `timeout: MAX_JOB_TIMEOUT` (one day) is the closest to the old unbounded behaviour. Pass `job.signal` to the calls a handler makes (`fetch(url, { signal: job.signal })`) and keep handlers idempotent: a handler that ignores the signal keeps running beside the retry, and a warning names any handler still running 5 seconds after its abort. Test code that builds a `JobOf<...>` by hand needs a `signal` too. Set `sweeps.concurrency: 1` to keep the old serial sweeps. In alerts and dashboards that match the failure series exactly, aggregate the reason away (`sum without (reason) (...)` or `sum by (queue, job, final) (...)`) or use the new label.
+
+### Patch Changes
+
+- Point the package homepage and README at the new [docs site](https://noctcore.github.io/jobs/). ([#5](https://github.com/noctcore/jobs/pull/5))
+
 ## 0.1.0
 
 ### Minor Changes
