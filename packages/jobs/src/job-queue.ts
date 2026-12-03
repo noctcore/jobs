@@ -33,7 +33,7 @@ export interface AddResult {
   readonly id: string;
 }
 
-/** What the runtime hands a `JobQueue`. */
+/** What the runtime hands a `JobQueueImpl`. Internal. */
 export interface JobQueueDeps {
   readonly context: JobContextHook | undefined;
   readonly tracing: JobsTracing | undefined;
@@ -49,13 +49,36 @@ export class EnqueueUnavailableError extends Error {
   override readonly name = 'EnqueueUnavailableError';
 }
 
-export class JobQueue<Jobs extends object = JobMap> {
+export interface JobQueue<Jobs extends object = JobMap> {
+  /** The definition this queue was created from. */
+  readonly definition: QueueDefinition<Jobs>;
+  /** The underlying BullMQ queue, for reads this interface does not wrap (counts, getJob). */
+  readonly bull: Queue;
+  /** The queue's name. */
+  readonly name: string;
+  /** Enqueues one job. Rejects at once while Redis is unreachable. */
+  add<Name extends keyof Jobs & string>(
+    name: Name,
+    data: Jobs[Name],
+    options: AddOptions,
+  ): Promise<AddResult>;
+  /**
+   * Ends a dedupe window early, so the next `add()` with this key enqueues.
+   * For a deliberate restart (an admin re-sending a failed announcement).
+   * Resolves to whether a window was open.
+   */
+  releaseDedupe(key: DedupeKey): Promise<boolean>;
+  /** Stops the queue from handing out jobs for at least `ms`, never shortening a longer stop. Resolves to how long it is stopped for. */
+  pauseFor(ms: number): Promise<number>;
+}
+
+/** The implementation behind `JobQueue`. Apps get it from DI, never construct it. */
+export class JobQueueImpl<Jobs extends object = JobMap> implements JobQueue<Jobs> {
   /** The one pause of this queue; see `QueuePause`. */
   readonly pause: QueuePause;
 
   constructor(
     readonly definition: QueueDefinition<Jobs>,
-    /** The underlying BullMQ queue, for reads this class does not wrap (counts, getJob). */
     readonly bull: Queue,
     private readonly deps: JobQueueDeps,
   ) {
@@ -66,7 +89,6 @@ export class JobQueue<Jobs extends object = JobMap> {
     return this.definition.name;
   }
 
-  /** Enqueues one job. Rejects at once while Redis is unreachable. */
   async add<Name extends keyof Jobs & string>(
     name: Name,
     data: Jobs[Name],

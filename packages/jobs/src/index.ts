@@ -3,7 +3,7 @@
  * Each export's module says which trap it exists for.
  */
 export { JobsModule } from './jobs.module';
-export { JOBS_OPTIONS, type JobsModuleOptions, type JobsModuleAsyncOptions } from './jobs.options';
+export type { JobsModuleOptions, JobsModuleAsyncOptions } from './jobs.options';
 export {
   JobsRuntime,
   DEFAULT_DRAIN_TIMEOUT_MS,
@@ -34,8 +34,12 @@ export {
   type SingleAttemptPolicy,
 } from './policy';
 export { dedupe, dedupeId, type Dedupe, type DedupeKey } from './dedupe';
-export { EnqueueUnavailableError, JobQueue, type AddOptions, type AddResult } from './job-queue';
-export { QueuePause } from './queue-pause';
+export {
+  EnqueueUnavailableError,
+  type AddOptions,
+  type AddResult,
+  type JobQueue,
+} from './job-queue';
 export {
   JobHost,
   UnrecoverableError,
@@ -56,7 +60,7 @@ export {
   type SweepSchedule,
 } from './decorators';
 export { JobShutdownError, JobTimeoutError } from './timeouts';
-export { ENVELOPE_KEY, type JobContextHook } from './job-context';
+export type { JobContextHook } from './job-context';
 export {
   installGracefulShutdown,
   shutdownGracefully,
@@ -69,9 +73,7 @@ export { parseRedisUrl, redactRedisUrl } from './redis-url';
 export {
   DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS,
   describeConnection,
-  producerConnectionOptions,
   resolveConnection,
-  workerConnectionOptions,
   type PemInput,
   type RedisConnectionOptions,
   type RedisTlsOptions,

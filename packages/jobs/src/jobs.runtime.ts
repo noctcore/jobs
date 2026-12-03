@@ -33,8 +33,8 @@ import {
 } from './decorators';
 import { now } from './clock';
 import { toMilliseconds } from './duration';
-import { HOST_BINDING, JobHost } from './job-host';
-import { JobQueue } from './job-queue';
+import { JobHost, bindHost } from './job-host';
+import { JobQueueImpl, type JobQueue } from './job-queue';
 import { handBack, recordFailure, runJob } from './job-runner';
 import { JOBS_OPTIONS, type JobsModuleOptions } from './jobs.options';
 import {
@@ -141,8 +141,35 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * What an app may use of the runtime: `app.get(JobsRuntime)` or constructor
+ * injection. It is the DI token and the public shape in one; the
+ * implementation (`JobsRuntimeImpl`) is internal, so its other members can
+ * change without a breaking release.
+ */
+export abstract class JobsRuntime {
+  /** The `JobQueue` of `definition`, created on first use. One policy per queue name. */
+  abstract queue<Jobs extends object>(definition: QueueDefinition<Jobs>): JobQueue<Jobs>;
+
+  /**
+   * Stops every worker from taking new jobs and waits up to `timeoutMs` for the
+   * running ones; the rest are aborted and handed back to the queue without
+   * spending an attempt. Idempotent.
+   */
+  abstract drain(timeoutMs?: number): Promise<DrainResult>;
+
+  /** Resolves once the sweep schedulers are in Redis and stale ones are removed. */
+  abstract whenSweepsScheduled(): Promise<void>;
+
+  /** The sweeps scheduled at boot, by name. */
+  abstract get scheduledSweeps(): readonly string[];
+}
+
 @Injectable()
-export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnApplicationShutdown {
+export class JobsRuntimeImpl
+  extends JobsRuntime
+  implements OnApplicationBootstrap, OnModuleDestroy, OnApplicationShutdown
+{
   private readonly logger = new Logger('Jobs');
   private readonly baseConnection: RedisOptions;
   private readonly producer: Redis;
@@ -169,6 +196,8 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(ModuleRef) private readonly moduleRef: ModuleRef,
   ) {
+    super();
+
     this.baseConnection = resolveConnection(options.redisUrl, options.connection);
 
     if (options.connection?.tls?.rejectUnauthorized === false) {
@@ -232,7 +261,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       this.logger.warn('Queue error', { queue: definition.name, error: error.message });
     });
 
-    const queue = new JobQueue(definition, bull, {
+    const queue = new JobQueueImpl(definition, bull, {
       context: this.options.context,
       tracing: this.options.telemetry?.tracing,
       limiterMax: () => this.limiterMax.get(definition.name) ?? 1,
@@ -259,7 +288,12 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     } catch (error) {
       // A configuration error (a bad cron pattern, a duplicate sweep) fails the
       // boot; the workers and connections it already opened must not outlive it.
-      await this.close();
+      // A close() that fails is logged, never allowed to replace that error.
+      await this.close().catch((closeError: unknown) => {
+        this.logger.warn('Closing after a failed boot also failed', {
+          error: errorMessage(closeError),
+        });
+      });
 
       throw error;
     }
@@ -484,7 +518,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     const limiter = this.resolveLimiter(definition);
     const host = instance as JobHost;
 
-    host[HOST_BINDING] = { pauseFor: (ms) => queue.pauseFor(ms) };
+    bindHost(host, { pauseFor: (ms) => queue.pauseFor(ms) });
 
     const deps = {
       telemetry: this.options.telemetry ?? {},

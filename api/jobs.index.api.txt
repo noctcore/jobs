@@ -23,18 +23,14 @@ DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS
 DEFAULT_SHUTDOWN_DEADLINE_MS
 DEFAULT_SWEEPS_QUEUE
 DEFAULT_SWEEP_TIMEOUT
-ENVELOPE_KEY
 EnqueueUnavailableError
 InjectQueue
-JOBS_OPTIONS
 JobHost
-JobQueue
 JobShutdownError
 JobTimeoutError
 JobsModule
 JobsRuntime
 MAX_JOB_TIMEOUT
-QueuePause
 SHUTDOWN_SIGNALS
 Sweep
 UnrecoverableError
@@ -52,14 +48,12 @@ isQueuePauseSignal
 openTelemetryTracing
 paceFrom
 parseRedisUrl
-producerConnectionOptions
 prometheusMetrics
 queueToken
 redactRedisUrl
 resolveConnection
 sentryReporter
 shutdownGracefully
-workerConnectionOptions
 
 ## declarations
 AddOptions [interface]
@@ -103,7 +97,6 @@ EnqueueUnavailableError [class]
     static captureStackTrace(targetObject: object, constructorOpt?: Function): void
     static prepareStackTrace(err: Error, stackTraces: NodeJS.CallSite[]): any
     static stackTraceLimit: number
-ENVELOPE_KEY [const]: "_jobs"
 ErrorReporter [interface]
     report(error: unknown, context: FailureContext): void
 expo [function]: (delay: Duration, options?: BackoffOptions) => Backoff
@@ -130,7 +123,6 @@ JobContextHook [interface]
     run<T>(context: Readonly<Record<string, string>>, fn: () => T): T
 JobHost [class]<Q extends QueueDefinition<object> = QueueDefinition>
     (new) <Q extends QueueDefinition<object> = QueueDefinition<JobMap>>(): JobHost<Q>
-    [HOST_BINDING]?: HostBinding
     abstract handle(job: JobOf<JobsOf<Q>>): Promise<unknown>
     classify?(error: unknown): FailureKind
     onFinalFailure?(job: JobOf<JobsOf<Q>>, error: unknown): void | Promise<void>
@@ -141,16 +133,12 @@ JobLabels [interface]
     readonly queue: string
 JobMap [type] = Record<string, object>
 JobOf [type]<Jobs> = { [Name in keyof Jobs & string]: JobRun<Name, Jobs[Name]>; }[keyof Jobs & string]
-JobQueue [class]<Jobs extends object = JobMap>
-    (new) <Jobs extends object = JobMap>(definition: QueueDefinition<Jobs>, bull: Queue, deps: JobQueueDeps): JobQueue<Jobs>
+JobQueue [interface]<Jobs extends object = JobMap>
     add<Name extends keyof Jobs & string>(name: Name, data: Jobs[Name], options: AddOptions): Promise<AddResult>
-    name: string
     pauseFor(ms: number): Promise<number>
-    private guard
-    private readonly deps
     readonly bull: Queue
     readonly definition: QueueDefinition<Jobs>
-    readonly pause: QueuePause
+    readonly name: string
     releaseDedupe(key: DedupeKey): Promise<boolean>
 JobRun [interface]<Name extends string = string, Data = unknown>
     readonly attempt: number
@@ -162,7 +150,6 @@ JobRun [interface]<Name extends string = string, Data = unknown>
     readonly queue: string
     readonly raw: Job
     readonly signal: AbortSignal
-JOBS_OPTIONS [const]: typeof JOBS_OPTIONS
 JobShutdownError [class]
     (new) (): JobShutdownError
     cause?: unknown
@@ -204,50 +191,11 @@ JobSpan [interface]
     recordException(error: unknown): void
     setError(message: string): void
 JobsRuntime [class]
-    (new) (options: JobsModuleOptions, discovery: DiscoveryService, scanner: MetadataScanner, reflector: Reflector, moduleRef: ModuleRef): JobsRuntime
-    close(): Promise<void>
-    drain(timeoutMs?: number): Promise<DrainResult>
-    onApplicationBootstrap(): Promise<void>
-    onApplicationShutdown(): Promise<void>
-    onModuleDestroy(): Promise<void>
-    private abortRunning
-    private applySchedulers
-    private applySchedulersUntilDone
-    private awaitRecords
-    private closeAll
-    private closing
-    private connectionDown
-    private discoverSweeps
-    private drainWorkers
-    private draining
-    private readonly baseConnection
-    private readonly commandTimeoutMs
-    private readonly discovery
-    private readonly limiterMax
-    private readonly logger
-    private readonly moduleRef
-    private readonly options
-    private readonly pendingRecords
-    private readonly producer
-    private readonly queues
-    private readonly reflector
-    private readonly runningSweeps
-    private readonly scanner
-    private readonly sweepTimeouts
-    private readonly workers
-    private recordStall
-    private recordSweepFailure
-    private resolveLimiter
-    private runSweep
-    private scheduleSweeps
-    private startWorker
-    private startWorkerFor
-    private sweepNames
-    private sweepsScheduled
-    producerConnection: Redis
-    queue<Jobs extends object>(definition: QueueDefinition<Jobs>): JobQueue<Jobs>
+    (new) (): JobsRuntime
+    abstract drain(timeoutMs?: number): Promise<DrainResult>
+    abstract queue<Jobs extends object>(definition: QueueDefinition<Jobs>): JobQueue<Jobs>
+    abstract whenSweepsScheduled(): Promise<void>
     scheduledSweeps: ReadonlyArray<string>
-    whenSweepsScheduled(): Promise<void>
 JobsTelemetry [interface]
     readonly errors?: ErrorReporter
     readonly metrics?: JobsMetrics
@@ -282,7 +230,6 @@ PaceFactory [interface]
 paceFrom [function]: <const Tokens extends readonly InjectionToken[]>(source: { readonly inject: Tokens; readonly useFactory: (...dependencies: never[]) => Pace; }) => PaceFactory
 parseRedisUrl [function]: (url: string) => RedisOptions
 PemInput [type] = string | Buffer | readonly (string | Buffer)[]
-producerConnectionOptions [function]: (base: RedisOptions, commandTimeoutMs: number) => RedisOptions
 PromClientLike [interface]
     readonly Counter: new (config: PromConfig) => PromMetric
     readonly Gauge: new (config: PromConfig) => PromGauge
@@ -296,13 +243,6 @@ QueueDefinition [interface]<Jobs extends object = JobMap>
     readonly [jobsType]?: Jobs
     readonly name: string
     readonly policy: ResolvedPolicy
-QueuePause [class]
-    (new) (queue: Pick<Queue, "getRateLimitTtl" | "rateLimit">, limiterMax: () => number): QueuePause
-    forAtLeast(ms: number): Promise<number>
-    private extendTo
-    private lastTurn
-    private readonly limiterMax
-    private readonly queue
 QueuePolicy [type] = (RetryingPolicy | SingleAttemptPolicy) & { /** * How long one attempt may run, at most `MAX_JOB_TIMEOUT`. Past it the * job's `signal` aborts and the attempt fails with a `JobTimeoutError`, * retried per the policy like any other failure. */ readonly timeout: Duration; readonly keep: RetentionPolicy; /** Jobs one worker process runs at once. A whole number of at least 1. */ readonly concurrency: number; /** Optional rate limit for the queue as a whole. */ readonly pace?: Pace | PaceFactory; }
 queueToken [function]: (definition: Pick<QueueDefinition, "name">) => string
 redactRedisUrl [function]: (url: string) => string
@@ -353,17 +293,8 @@ SweepOptions [interface]
 SweepSchedule [type] = { readonly cron: string; readonly tz: string; readonly every?: never; } | { readonly every: Duration; readonly cron?: never; readonly tz?: never; }
 UnrecoverableError [flags:33554436]: any
 Worker [function]: (queue: QueueDefinition<object>) => ClassDecorator
-workerConnectionOptions [function]: (base: RedisOptions) => RedisOptions
 
 ## types reached through the exports (not exported by name)
-HostBinding [interface]
-    readonly pauseFor: (ms: number) => Promise<number>
-JobQueueDeps [interface]
-    readonly context: JobContextHook | undefined
-    readonly isConnected: () => boolean
-    readonly limiterMax: () => number
-    readonly timeoutMs: number
-    readonly tracing: JobsTracing | undefined
 OtelSpan [interface]
     addEvent(name: string): void
     end(): void
