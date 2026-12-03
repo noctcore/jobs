@@ -19,13 +19,16 @@ running when its database connection closes fails half done.
    running are aborted and handed back (below).
 2. **`app.close()`.** Every Nest hook, the HTTP server, and the jobs runtime's own shutdown, which
    closes the queues and then the producer connection.
-3. **Flush** telemetry with your `flush` function (the last jobs' spans and events included). It is
-   bounded by the deadline and never fails the shutdown.
+3. **Flush** telemetry with your `flush` function (the last jobs' spans and events included). It
+   gets the time left before the deadline, and at least 1 s, then is abandoned and logged, so a
+   flush that never answers cannot keep the process alive. It never fails the shutdown.
 4. **Re-raise the signal**, so the orchestrator sees the signal's exit code, as it would from
    `app.enableShutdownHooks()`.
 
-The whole sequence runs within `deadlineMs` (25 s by default), below the usual grace period. Past it
-the process flushes and exits non-zero instead of being killed mid-flush.
+The drain and `app.close()` run within `deadlineMs` (25 s by default), below the usual grace period.
+Past it the process flushes and exits non-zero instead of being killed mid-flush. The flush is the
+one step that may run past the deadline, by at most 1 s, so the process always leaves by
+`deadlineMs` plus 1 s, whatever `flush` does.
 
 ## Jobs still running at the drain timeout
 
@@ -68,8 +71,8 @@ handlers would race to end the process.
 | Option | Default | |
 | --- | --- | --- |
 | `drainTimeoutMs` | the module's `shutdown.drainTimeoutMs` (20000) | How long to wait for running jobs |
-| `deadlineMs` | `25000` | Bound on the whole sequence; keep it above the drain timeout |
-| `flush` | none | Flushes telemetry |
+| `deadlineMs` | `25000` | Bound on the drain and `app.close()`; keep it above the drain timeout |
+| `flush` | none | Flushes telemetry; gets the time left before the deadline, at least 1 s |
 | `signals` | `['SIGTERM', 'SIGINT']` | Signals to handle |
 | `logger` | Nest's `Logger` | |
 
@@ -86,8 +89,11 @@ failure records of jobs that failed in the drain window, so the worst case is
 closing and flushing get the 2 s left of the 25 s deadline, and 5 s are left before SIGKILL at a 30 s
 grace period.
 
-That 2 s is tight: after the queues close, quitting the producer connection alone can take up to 2 s.
-With Redis gone and jobs running to the drain timeout, a default shutdown can therefore reach the
-25 s deadline and exit with code 1 instead of re-raising the signal. Leave a margin: lower
-`drainTimeoutMs`, or raise `deadlineMs` and the orchestrator's grace period together. If you raise
-`drainTimeoutMs`, do the same, or split the work into shorter jobs.
+That 2 s is tight: after the queues close, closing them and quitting the producer connection can
+each take up to 2 s with Redis gone, so the worst case of the drain and `app.close()` together is
+`drainTimeoutMs + 2 s + 1 s + 2 s` (the 1 s only when failure records are still running), 25 s with
+the defaults, the deadline itself. A shutdown with Redis gone and jobs running to the drain timeout
+can therefore reach the deadline and exit with code 1 instead of re-raising the signal. The flush
+then still gets its 1 s, so the process leaves at 26 s, 4 s before SIGKILL at a 30 s grace period.
+Leave a margin: lower `drainTimeoutMs`, or raise `deadlineMs` and the orchestrator's grace period
+together. If you raise `drainTimeoutMs`, do the same, or split the work into shorter jobs.
