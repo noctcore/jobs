@@ -62,6 +62,7 @@ only after its reply that the failure was stored. If that move lands in Redis bu
 (the connection drops at that moment), BullMQ never emits `failed`, and the failure, stored in the
 failed set, is not reported. Compare the queue's failed count with `jobs_job_failures_total`
 (`final="true"`) if you need to catch that case.
+
 A retry that a later attempt may absorb is logged and counted, never reported: a transient failure
 must not page anyone.
 
@@ -70,7 +71,9 @@ must not page anyone.
 An invalid payload or a record that no longer exists will fail on every attempt. Fail it at once:
 
 - `throw fatal('message', { cause })` throws BullMQ's `UnrecoverableError`, which moves the job
-  straight to the failed set.
+  straight to the failed set. `UnrecoverableError` is the queue library's own class, re-exported
+  here unchanged: the contract is BullMQ's, so `instanceof` works against either import, and a
+  BullMQ major that changes the class changes this contract with it.
 - Or implement `classify(error)` and return `'fatal'` for the error types you recognise. Without it,
   only `UnrecoverableError` is fatal.
 
