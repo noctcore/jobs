@@ -1,0 +1,6 @@
+{
+  "repo": "noctcore/jobs",
+  "site": "https://noctcore.github.io/jobs",
+  "shape": "independent",
+  "packages": ["@noctcore/jobs"]
+}
