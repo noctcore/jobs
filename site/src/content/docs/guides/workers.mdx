@@ -51,7 +51,11 @@ ignored; it never changes the job's outcome.
 A job handed back at shutdown is not a failure and does not reach it. A stall that BullMQ retries
 is not a final failure either: it is counted by `jobStalled` and logged.
 
-The metric, the error reporter and `onFinalFailure` all use the same decision, so they always agree.
+The metric, the error reporter and `onFinalFailure` run only after BullMQ has stored the failure
+(the worker's `failed` event), and all use BullMQ's own decision of whether it was final, so they
+always agree. A failure BullMQ could not store is not reported: when a worker loses the job's lock
+mid-run, its failure is refused, the stalled check puts the job back, and the run that follows
+decides (a later success reports nothing).
 A retry that a later attempt may absorb is logged and counted, never reported: a transient failure
 must not page anyone.
 
