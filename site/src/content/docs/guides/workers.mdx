@@ -56,6 +56,12 @@ The metric, the error reporter and `onFinalFailure` run only after BullMQ has st
 always agree. A failure BullMQ could not store is not reported: when a worker loses the job's lock
 mid-run, its failure is refused, the stalled check puts the job back, and the run that follows
 decides (a later success reports nothing).
+
+Reporting is at most once, not at least once: it follows the `failed` event, and BullMQ emits it
+only after its reply that the failure was stored. If that move lands in Redis but its reply is lost
+(the connection drops at that moment), BullMQ never emits `failed`, and the failure, stored in the
+failed set, is not reported. Compare the queue's failed count with `jobs_job_failures_total`
+(`final="true"`) if you need to catch that case.
 A retry that a later attempt may absorb is logged and counted, never reported: a transient failure
 must not page anyone.
 
