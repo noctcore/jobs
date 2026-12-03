@@ -79,7 +79,10 @@ shutdown you trigger yourself.
 
 ## Choosing the numbers
 
-Keep `drainTimeoutMs < deadlineMs < grace period`. With the defaults (20 s, 25 s, 30 s), jobs get
-20 s to finish, closing and flushing get 5 s, and 5 s are left before SIGKILL. If your jobs run
-longer than the drain timeout, raise the orchestrator's grace period with them, or split the work
+Keep the worst-case drain below `deadlineMs`, and `deadlineMs` below the grace period. Past the
+drain timeout, draining still needs up to 2 s to hand the aborted jobs back and up to 1 s for the
+failure records of jobs that failed in the drain window, so the worst case is
+`drainTimeoutMs + 2 s + 1 s`. With the defaults that is 20 s + 3 s = 23 s: jobs get 20 s to finish,
+closing and flushing get the 2 s left of the 25 s deadline, and 5 s are left before SIGKILL at a 30 s grace period. If you raise
+`drainTimeoutMs`, raise `deadlineMs` and the orchestrator's grace period with it, or split the work
 into shorter jobs.

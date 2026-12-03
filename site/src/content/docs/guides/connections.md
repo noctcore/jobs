@@ -94,10 +94,12 @@ fields win over what a `rediss://` URL implied. The same settings reach the prod
 every worker connection, and the fail-fast and never-give-up policies above apply on top. A wrong
 value (an unknown field, a `cert` without a `key`, a non-PEM `ca`) fails the boot with the field name.
 
-The boot log and the outage warning describe the connection with
-`describeConnection(options)`: host, port, db, whether a password is set and which TLS settings are
-in use, never a password, a key or a certificate. `resolveConnection(redisUrl, connection)` is
-exported if you need the same ioredis options for your own client.
+The producer's outage warning describes the connection with `describeConnection(options)`: host,
+port, db, whether a password is set and which TLS settings are in use, never a password, a key or a
+certificate. Nothing is logged about the connection at boot except the `rejectUnauthorized: false`
+warning above. `resolveConnection(redisUrl, connection)` is exported if you need the same ioredis
+options for your own client, and `describeConnection` is its safe-to-log companion: log what it
+returns, never the options themselves.
 
 ## Sentinel and Cluster are not supported
 

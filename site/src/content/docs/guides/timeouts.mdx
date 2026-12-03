@@ -23,7 +23,8 @@ retries and backoff.
 Pick the longest time a healthy attempt can take, with room: a mail send that normally takes 300 ms
 can have `'30s'`. Work that is long on purpose writes a long timeout. The ceiling is
 `MAX_JOB_TIMEOUT` (one day), and `timeout: MAX_JOB_TIMEOUT` is the documented way to say "as long as
-allowed". A job that needs more than a day is a batch to split into smaller jobs.
+allowed". A timeout above it, in a queue policy, in `sweeps.timeout` or in a sweep's own `timeout`, throws
+at boot. A job that needs more than a day is a batch to split into smaller jobs.
 
 ## What happens at the timeout
 

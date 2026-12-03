@@ -51,6 +51,11 @@ Useful handles on `JobsRuntime` (inject it, or `app.get(JobsRuntime)`):
 | `drain(timeoutMs?)` | Stops the workers and waits for running jobs, aborting and handing back those still running at the timeout; resolves to the drained and abandoned queues |
 | `queue(definition)` | The `JobQueue` for a definition, without going through DI |
 
+`JobsRuntime` is exactly these four members: the runtime's other members are internal and may change
+in any release. `app.get(queueToken(definition))` returns the same `JobQueue` as `@InjectQueue`
+and `runtime.queue(definition)`, for a test or a script that is not built by Nest's DI; the token's
+string value is not part of the API, always go through `queueToken`.
+
 For a test that only enqueues, set `workers: false` so no worker picks the job up before you
 inspect it through `queue.bull`.
 

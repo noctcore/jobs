@@ -38,7 +38,8 @@ sweep "token-cleanup" has an unknown time zone: tz "Mars/Phobos" is not an IANA 
 ```
 
 The pattern is checked by BullMQ's own cron parser (five fields, or six with seconds), so what boots
-is what the scheduler accepts. A pattern that parses but never fires (30 February) is refused too.
+is what the scheduler accepts. An impossible date such as `0 0 30 2 *` (30 February) is refused by
+that parser, and a pattern that parses but has no next run is refused too.
 A configuration error never goes through the Redis retry loop: that loop is for a Redis that does not
 answer, and the "Redis did not answer at boot" warning appears only then.
 
