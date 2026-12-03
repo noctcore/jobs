@@ -50,9 +50,12 @@ declares are removed, so a renamed or deleted sweep stops firing. Turn this off 
 `sweeps.reconcile: false` if several apps share one sweeps queue (better: give each app its own
 `sweeps.queue`).
 
-During a rolling deploy, an old replica that boots after a new one re-adds the schedulers it knows,
-and the next new boot removes them again. If a renamed sweep must never run twice, deploy the rename
-when no old replica can still start.
+During a rolling deploy, an old replica that boots after a new one reconciles too: it removes the
+new name's scheduler and re-adds the names it knows, so only the old name stays scheduled until the
+next new boot reconciles again. A tick of a sweep a replica does not declare is consumed and skipped
+(with a warning) by whichever replica picks it up, so while old and new replicas share the queue some
+ticks of the new sweep are swallowed. If a renamed sweep must never run twice or lose a tick, deploy
+the rename when no old replica can still start.
 
 ## Timeouts and isolation
 

@@ -13,7 +13,7 @@ for your use case or something you chose to allow, and either way the call says 
 | --- | --- |
 | `dedupe.window(key, ttl)` | The first job runs; repeats within `ttl` are dropped, even after the first one finished or failed. |
 | `dedupe.until(key)` | Repeats are dropped while the first job waits, runs or retries; after it settles, the next is a new job. |
-| `dedupe.debounce(key, wait)` | The job waits `wait`; each repeat replaces the payload and restarts the wait, so only the last runs. |
+| `dedupe.debounce(key, wait)` | The job waits `wait`; each repeat replaces the payload and restarts the wait, so only the last runs. Each `add()` returns a new job id, and the earlier ids no longer exist. |
 | `dedupe.none()` | Every call is a new job, said out loud. |
 
 <Code code={examples.trimEnd()} lang="ts" />

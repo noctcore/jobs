@@ -29,7 +29,12 @@ export interface AddOptions {
 
 /** What `add()` resolves to. */
 export interface AddResult {
-  /** The id of the job that holds the work: a new one, or the existing one a dedupe matched. */
+  /**
+   * The id of the job that holds the work: a new one, or the existing one a
+   * `window` or `until` dedupe matched. With `debounce` each call replaces the
+   * waiting job, so every call returns a new id and the earlier ids no longer
+   * exist.
+   */
   readonly id: string;
 }
 
