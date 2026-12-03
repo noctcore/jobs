@@ -49,7 +49,11 @@ jobs:
       - run: bun run check:package
 
   # Unit and type tests. The Windows leg is there because the owner develops on
-  # both systems.
+  # both systems. It stays a unit leg: the integration suites need a Redis 7
+  # server, a hosted Windows runner has no Linux containers, and the only
+  # Windows builds of Redis (the 2016 port, Memurai) are not the server the
+  # suites assert against. The shutdown helper's unit tests (fake app, fake
+  # process) are the part that runs there.
   test:
     name: test${{ matrix.os == 'windows-latest' && ' · windows' || '' }}
     runs-on: ${{ matrix.os }}
