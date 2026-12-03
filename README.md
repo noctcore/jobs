@@ -315,8 +315,8 @@ limit at the same time cannot shorten each other's pause.
 
 `installGracefulShutdown(app, { flush?, drainTimeoutMs?, deadlineMs?, signals? })` handles SIGTERM
 and SIGINT: it drains the workers (running jobs finish, no new ones start, bounded by
-`drainTimeoutMs`), then calls `app.close()`, then `flush`, all within `deadlineMs` (25 s), then
-re-raises the signal. A job still running at the drain timeout is aborted (`job.signal` fires)
+`drainTimeoutMs`), then calls `app.close()`, all within `deadlineMs` (25 s), then `flush` (the time left, at
+least 1 s, then abandoned), then re-raises the signal. A job still running at the drain timeout is aborted (`job.signal` fires)
 and handed back to the queue without spending an attempt; another worker runs it. Use it instead of `app.enableShutdownHooks()`, not together with
 it. `shutdownGracefully(app, options)` runs the same sequence without touching signals.
 

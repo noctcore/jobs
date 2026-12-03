@@ -67,6 +67,61 @@ describe('shutdownGracefully', () => {
   });
 });
 
+describe('a flush that never answers', () => {
+  it('is cut off by the time left before the deadline, and the run still reports', async () => {
+    const started = Date.now();
+
+    const report = await shutdownGracefully(fakeApp([]), {
+      logger: quiet,
+      deadlineMs: 1_500,
+      flush: () => new Promise(() => undefined),
+    });
+
+    expect(report.closed).toBe(true);
+    expect(report.timedOut).toBe(false);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_400);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('gets a short grace of its own when the sequence used the whole deadline', async () => {
+    const started = Date.now();
+    const logger = { log: vi.fn(), error: vi.fn() };
+
+    const report = await shutdownGracefully(
+      fakeApp([], { close: () => new Promise(() => undefined) }),
+      {
+        logger,
+        deadlineMs: 100,
+        flush: () => new Promise(() => undefined),
+      },
+    );
+
+    expect(report.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1_800);
+    expect(logger.error).toHaveBeenCalledWith('Telemetry flush did not finish in time');
+  });
+
+  it('exits non-zero through the helper, by the deadline', async () => {
+    const target = new EventEmitter();
+    const exit = vi.fn();
+    const raise = vi.fn();
+
+    installGracefulShutdown(fakeApp([], { close: () => new Promise(() => undefined) }), {
+      target: target as never,
+      raise,
+      exit,
+      logger: quiet,
+      deadlineMs: 100,
+      flush: () => new Promise(() => undefined),
+    });
+
+    target.emit('SIGTERM', 'SIGTERM');
+
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1), { timeout: 1_800 });
+    expect(raise).not.toHaveBeenCalled();
+  });
+});
+
 describe('installGracefulShutdown', () => {
   it('re-raises the signal after a clean shutdown and ignores a second one', async () => {
     const steps: string[] = [];

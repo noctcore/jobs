@@ -21,6 +21,7 @@ import {
   uniquePrefix,
   waitFor,
 } from '../support/redis';
+import { startProxy } from '../support/tcp-proxy';
 
 type Jobs = { slow: { ms: number } };
 
@@ -147,5 +148,102 @@ describeRedis('graceful shutdown on a real Redis', () => {
     } finally {
       await probe.close();
     }
+  });
+
+  it('leaves by the deadline when Redis stops answering, a job runs on and the flush hangs', async () => {
+    prefix = uniquePrefix();
+
+    const proxy = await startProxy(new URL(redisUrl()));
+    const events: string[] = [];
+
+    @Worker(slow)
+    class Stuck extends JobHost<typeof slow> {
+      async handle(): Promise<void> {
+        events.push('started');
+        await new Promise(() => undefined);
+      }
+    }
+
+    app = await bootApp({
+      options: { redisUrl: proxy.url, prefix, shutdown: { drainTimeoutMs: 300 } },
+      queues: [slow],
+      providers: [Stuck],
+    });
+
+    await app
+      .get<JobQueue<Jobs>>(queueToken(slow))
+      .add('slow', { ms: 0 }, { dedupe: dedupe.none() });
+
+    await waitFor(() => events.includes('started'));
+
+    // Redis is still there but answers nothing, so no hand-back, no QUIT and
+    // no queue close can complete.
+    proxy.freeze();
+
+    const started = Date.now();
+
+    const report = await shutdownGracefully(app, {
+      logger: quiet,
+      deadlineMs: 4_000,
+      flush: () => new Promise(() => undefined),
+    });
+
+    app = undefined;
+
+    const elapsed = Date.now() - started;
+
+    // The deadline, plus at most the flush grace; never the platform's SIGKILL.
+    expect(elapsed).toBeLessThan(4_000 + 1_000 + 500);
+    expect(report.closed).toBe(false);
+    expect(report.drain?.abandoned).toEqual(['slow']);
+
+    await proxy.cut();
+  });
+
+  it('finishes drain and close inside their documented bounds when Redis stops answering', async () => {
+    prefix = uniquePrefix();
+
+    const proxy = await startProxy(new URL(redisUrl()));
+    const events: string[] = [];
+
+    @Worker(slow)
+    class Stuck extends JobHost<typeof slow> {
+      async handle(): Promise<void> {
+        events.push('started');
+        await new Promise(() => undefined);
+      }
+    }
+
+    app = await bootApp({
+      options: { redisUrl: proxy.url, prefix, shutdown: { drainTimeoutMs: 300 } },
+      queues: [slow],
+      providers: [Stuck],
+    });
+
+    await app
+      .get<JobQueue<Jobs>>(queueToken(slow))
+      .add('slow', { ms: 0 }, { dedupe: dedupe.none() });
+
+    await waitFor(() => events.includes('started'));
+    proxy.freeze();
+
+    const runtime = app.get(JobsRuntime);
+    const drainStarted = Date.now();
+
+    await runtime.drain(300);
+
+    // The drain timeout, then the 2 s hand-back grace; the forced worker close
+    // adds nothing even though Redis never answers.
+    expect(Date.now() - drainStarted).toBeLessThan(300 + 2_000 + 750);
+
+    const closeStarted = Date.now();
+
+    await app.close();
+    app = undefined;
+
+    // The queue close and the producer QUIT are each cut off at 2 s.
+    expect(Date.now() - closeStarted).toBeLessThan(2_000 + 750);
+
+    await proxy.cut();
   });
 });

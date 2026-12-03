@@ -20,7 +20,9 @@ import { JobsRuntime, type DrainResult } from './jobs.runtime';
  *
  * A deadline bounds the whole sequence below the orchestrator's grace period:
  * past it the process flushes and exits non-zero instead of being SIGKILLed
- * mid-flush. Do not also call `app.enableShutdownHooks()`: two handlers would
+ * mid-flush. The flush is bounded too: it gets the time left before the
+ * deadline, and at least `MIN_FLUSH_GRACE_MS`, so the process leaves by the
+ * deadline plus that grace at the latest, whatever `flush` does. Do not also call `app.enableShutdownHooks()`: two handlers would
  * race to end the process.
  */
 
@@ -33,6 +35,13 @@ export const SHUTDOWN_FAILED_EXIT_CODE = 1;
 /** The default deadline: under the 30 s grace period most orchestrators give. */
 export const DEFAULT_SHUTDOWN_DEADLINE_MS = 25_000;
 
+/**
+ * The least time `flush` gets, even when the sequence used the whole deadline:
+ * a shutdown that ran out of time is the one whose last spans matter most.
+ * It is the only way the helper outlives `deadlineMs`, by at most this.
+ */
+export const MIN_FLUSH_GRACE_MS = 1_000;
+
 type SignalTarget = Pick<NodeJS.Process, 'on' | 'removeListener'>;
 
 export interface GracefulShutdownOptions {
@@ -42,7 +51,11 @@ export interface GracefulShutdownOptions {
   readonly drainTimeoutMs?: number;
   /** Bound on the whole sequence. Defaults to 25000 ms. Keep it above the drain timeout. */
   readonly deadlineMs?: number;
-  /** Flushes telemetry; bounded by the deadline, never fails the shutdown. */
+  /**
+   * Flushes telemetry; never fails the shutdown. It gets the time left before
+   * the deadline, and at least 1000 ms, then is abandoned (a flush that never
+   * answers cannot keep the process alive).
+   */
   readonly flush?: () => Promise<void>;
   /** Defaults to Nest's Logger. */
   readonly logger?: Pick<Logger, 'log' | 'error'>;
@@ -65,6 +78,35 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Runs `flush` for at most `limitMs`; a failure or a hang is logged, never thrown. */
+async function boundedFlush(
+  flush: () => Promise<void>,
+  limitMs: number,
+  logger: Pick<Logger, 'error'>,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+
+  const limit = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), limitMs);
+    timer.unref();
+  });
+
+  const run = (async () => flush())().then(
+    () => 'done' as const,
+    (error: unknown) => {
+      logger.error('Telemetry flush failed', { error: errorMessage(error) });
+
+      return 'done' as const;
+    },
+  );
+
+  const outcome = await Promise.race([run, limit]);
+
+  clearTimeout(timer);
+
+  if (outcome === 'timeout') logger.error('Telemetry flush did not finish in time');
+}
+
 /**
  * Runs the shutdown sequence once, without touching signals or the process.
  * `installGracefulShutdown` calls it; tests and custom runners can too.
@@ -74,6 +116,8 @@ export async function shutdownGracefully(
   options: Pick<GracefulShutdownOptions, 'drainTimeoutMs' | 'flush' | 'logger' | 'deadlineMs'> = {},
 ): Promise<ShutdownReport> {
   const logger = options.logger ?? new Logger('Shutdown');
+  const deadlineMs = options.deadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS;
+  const startedAt = performance.now();
   let drain: DrainResult | undefined;
   let closed = false;
 
@@ -94,10 +138,7 @@ export async function shutdownGracefully(
   let timer: NodeJS.Timeout | undefined;
 
   const deadline = new Promise<'timeout'>((resolve) => {
-    timer = setTimeout(
-      () => resolve('timeout'),
-      options.deadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS,
-    );
+    timer = setTimeout(() => resolve('timeout'), deadlineMs);
 
     timer.unref();
   });
@@ -111,11 +152,11 @@ export async function shutdownGracefully(
   if (timedOut) logger.error('Shutdown deadline reached before the application closed');
 
   if (options.flush !== undefined) {
-    try {
-      await options.flush();
-    } catch (error) {
-      logger.error('Telemetry flush failed', { error: errorMessage(error) });
-    }
+    await boundedFlush(
+      options.flush,
+      Math.max(deadlineMs - (performance.now() - startedAt), MIN_FLUSH_GRACE_MS),
+      logger,
+    );
   }
 
   return { drain, closed: closed && !timedOut, timedOut };
