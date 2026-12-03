@@ -19,6 +19,8 @@ on:
       # The API reference, the typechecked samples and the changelog come from these.
       - 'packages/*/src/**'
       - 'packages/jobs/CHANGELOG.md'
+      - 'changelog/**'
+      - '.noctcore/release-notes.json'
       - 'package.json'
       - 'bun.lock'
       - '.github/workflows/docs.yml'
@@ -28,6 +30,8 @@ on:
       # The API reference, the typechecked samples and the changelog come from these.
       - 'packages/*/src/**'
       - 'packages/jobs/CHANGELOG.md'
+      - 'changelog/**'
+      - '.noctcore/release-notes.json'
       - 'package.json'
       - 'bun.lock'
       - '.github/workflows/docs.yml'
@@ -61,7 +65,7 @@ jobs:
       # astro sync, the site's own types, and every sample under site/snippets
       # against the package sources.
       - run: bun run --filter '@noctcore/jobs-docs' typecheck
-      # The link checker's and the changelog generator's own tests.
+      # The link checker's and the changelog page's own tests.
       - run: bun run --filter '@noctcore/jobs-docs' test
       # astro build -> scripts/check-build.ts (index exists, every path under /jobs/).
       - run: bun run docs:build
