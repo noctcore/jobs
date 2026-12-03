@@ -120,7 +120,7 @@ export class AppModule {}
 Enqueue, choosing a dedupe every time:
 
 ```ts
-import { InjectQueue, JobQueue, dedupe } from '@noctcore/jobs';
+import { InjectQueue, dedupe, type JobQueue } from '@noctcore/jobs';
 
 @Injectable()
 export class SignupService {
@@ -299,13 +299,15 @@ slot of its own, and a tick of a sweep still running in this process is skipped,
 never delays the others. Sweeps run on replicas that run
 workers; every replica schedules them, which is harmless.
 
-During a rolling deploy, an old replica that boots after a new one re-adds the schedulers it knows,
-and the next new boot removes them again. If a renamed sweep must never run twice, deploy the
-rename when no old replica can still start.
+During a rolling deploy, an old replica that boots after a new one reconciles too: it removes the
+new name's scheduler and re-adds the names it knows, so only the old name stays scheduled until the
+next new boot. A tick of a sweep a replica does not declare is skipped by whichever replica picks it
+up, so some ticks of the new sweep are swallowed meanwhile. If a renamed sweep must never run twice
+or lose a tick, deploy the rename when no old replica can still start.
 
-### `QueuePause`
+### `pauseFor`
 
-`queue.pause.forAtLeast(ms)` (or `queue.pauseFor(ms)`) stops the queue from handing out jobs for at
+`queue.pauseFor(ms)` stops the queue from handing out jobs for at
 least `ms`. It reads the running pause first and only ever extends it, so two workers that hit a
 limit at the same time cannot shorten each other's pause.
 
