@@ -83,6 +83,11 @@ Keep the worst-case drain below `deadlineMs`, and `deadlineMs` below the grace p
 drain timeout, draining still needs up to 2 s to hand the aborted jobs back and up to 1 s for the
 failure records of jobs that failed in the drain window, so the worst case is
 `drainTimeoutMs + 2 s + 1 s`. With the defaults that is 20 s + 3 s = 23 s: jobs get 20 s to finish,
-closing and flushing get the 2 s left of the 25 s deadline, and 5 s are left before SIGKILL at a 30 s grace period. If you raise
-`drainTimeoutMs`, raise `deadlineMs` and the orchestrator's grace period with it, or split the work
-into shorter jobs.
+closing and flushing get the 2 s left of the 25 s deadline, and 5 s are left before SIGKILL at a 30 s
+grace period.
+
+That 2 s is tight: after the queues close, quitting the producer connection alone can take up to 2 s.
+With Redis gone and jobs running to the drain timeout, a default shutdown can therefore reach the
+25 s deadline and exit with code 1 instead of re-raising the signal. Leave a margin: lower
+`drainTimeoutMs`, or raise `deadlineMs` and the orchestrator's grace period together. If you raise
+`drainTimeoutMs`, do the same, or split the work into shorter jobs.

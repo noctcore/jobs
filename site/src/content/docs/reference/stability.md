@@ -37,7 +37,7 @@ the promise. A change is a breaking change, announced with a migration line.
 
 | What | Format |
 | --- | --- |
-| Dedupe id | The lowercase hex SHA-256 of the key's parts joined with a NUL character, stored as the BullMQ `deduplication` id. Parts are non-empty strings without a colon or a NUL; a key is at most 1024 characters |
+| Dedupe id | The lowercase hex SHA-256 of the key's parts joined with a NUL character, stored as the BullMQ `deduplication` id. Parts are non-empty strings without a colon or a NUL; the NUL-joined key, separators included, is at most 1024 characters |
 | Job data envelope | One reserved key, `_jobs`, in the job's data object: `{ v: 1, ctx?, trace? }`. `ctx` is a string map from your `JobContextHook`; `trace` holds only `traceparent`, `tracestate` and `baggage`. A malformed envelope (another version, extra fields) is dropped whole, and the job runs without its context. Producers reject `_jobs` in job data |
 | Sweeps queue | `jobs-sweeps` by default (`sweeps.queue`) |
 | Sweep scheduler id | The sweep's name. One BullMQ job scheduler per sweep, and the job it produces carries the sweep's name as its job name |
@@ -96,9 +96,9 @@ an app relied on the bug.
 | Dependency | Supported | Tested in CI |
 | --- | --- | --- |
 | Node.js | 22 or later (`engines.node`) | the Node that the Ubuntu and Windows runners provide; there is no pinned Node matrix yet |
-| NestJS (`@nestjs/common`, `@nestjs/core`) | `>=11.0.0 <13` | the newest, and 11.0.0 as the floor |
-| BullMQ | `>=6.3.0 <7` | the newest, and 6.3.0 as the floor |
-| ioredis | `>=5.4.0 <6` | the newest 5.x, and 5.4.0 as the floor; ioredis 6 is not supported until an app moves to it |
+| NestJS (`@nestjs/common`, `@nestjs/core`) | `>=11.0.0 <13` | 12.5.1 (the pinned dev dependency) and 11.0.0 as the floor |
+| BullMQ | `>=6.3.0 <7` | 6.7.6 (pinned) and 6.3.0 as the floor |
+| ioredis | `>=5.4.0 <6` | 5.11.1 (pinned) and 5.4.0 as the floor; ioredis 6 is not supported until an app moves to it |
 | Redis | with `maxmemory-policy noeviction`, as BullMQ requires | 7.4 |
 
 The package ships ESM and CommonJS builds with types for both. A new major of a peer dependency is
