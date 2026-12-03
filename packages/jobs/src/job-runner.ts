@@ -295,7 +295,13 @@ export async function recordFailure(
     Math.max(job.attemptsMade, 1),
   );
 
-  deps.telemetry.metrics?.jobFailed?.({ ...labels, final, reason });
+  // A throwing metric must not cost the report or the hook below.
+  await guarded(
+    deps.logger,
+    'JobsMetrics.jobFailed',
+    () => deps.telemetry.metrics?.jobFailed?.({ ...labels, final, reason }),
+    fields,
+  );
 
   deps.logger.error(final ? 'Job failed for good' : 'Job attempt failed; it will be retried', {
     ...fields,

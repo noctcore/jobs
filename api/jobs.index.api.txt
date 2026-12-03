@@ -213,6 +213,7 @@ JobsRuntime [class]
     private abortRunning
     private applySchedulers
     private applySchedulersUntilDone
+    private awaitRecords
     private closeAll
     private closing
     private connectionDown
@@ -226,6 +227,7 @@ JobsRuntime [class]
     private readonly logger
     private readonly moduleRef
     private readonly options
+    private readonly pendingRecords
     private readonly producer
     private readonly queues
     private readonly reflector
@@ -234,6 +236,7 @@ JobsRuntime [class]
     private readonly sweepTimeouts
     private readonly workers
     private recordStall
+    private recordSweepFailure
     private resolveLimiter
     private runSweep
     private scheduleSweeps

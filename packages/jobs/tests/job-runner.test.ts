@@ -591,6 +591,32 @@ describe('recordFailure', () => {
     expect(d.reports).toHaveLength(0);
     expect(host.finals).toHaveLength(0);
   });
+
+  it('still reports and calls onFinalFailure when the jobFailed metric throws', async () => {
+    const host = new Host(async () => 'never called');
+    const d = deps();
+
+    vi.mocked(d.metrics.jobFailed).mockImplementation(() => {
+      throw new Error('metrics backend down');
+    });
+
+    await expect(
+      recordFailure(
+        host,
+        fakeJob({ attemptsMade: 3, finishedOn: Date.now() }),
+        new Error('relay down'),
+        d,
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(d.reports).toHaveLength(1);
+    expect(host.finals).toHaveLength(1);
+
+    expect(d.logger.warn).toHaveBeenCalledWith(
+      'A failure hook threw; ignored',
+      expect.objectContaining({ hook: 'JobsMetrics.jobFailed', error: 'metrics backend down' }),
+    );
+  });
 });
 
 describe('runJob alone', () => {
