@@ -3,7 +3,7 @@ import { DiscoveryModule } from '@nestjs/core';
 
 import { queueToken } from './decorators';
 import { JOBS_OPTIONS, type JobsModuleAsyncOptions, type JobsModuleOptions } from './jobs.options';
-import { JobsRuntime } from './jobs.runtime';
+import { JobsRuntime, JobsRuntimeImpl } from './jobs.runtime';
 import type { QueueDefinition } from './policy';
 
 /**
@@ -51,7 +51,7 @@ export class JobsModule {
       module: JobsModule,
       global: true,
       imports: [DiscoveryModule, ...imports],
-      providers: [...providers, JobsRuntime],
+      providers: [...providers, { provide: JobsRuntime, useClass: JobsRuntimeImpl }],
       exports: [JobsRuntime],
     };
   }

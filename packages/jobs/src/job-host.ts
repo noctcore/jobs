@@ -80,19 +80,22 @@ export function fatal(message: string, options?: { cause?: unknown }): Unrecover
   return error;
 }
 
-/** What the runtime attaches to a host when it starts its worker. */
-export interface HostBinding {
+/** What the runtime attaches to a host when it starts its worker. Internal. */
+interface HostBinding {
   readonly pauseFor: (ms: number) => Promise<number>;
 }
 
-export const HOST_BINDING = Symbol('noctcore.jobs.host-binding');
+/** Kept outside the class so the public type of `JobHost` carries no internals. */
+const bindings = new WeakMap<object, HostBinding>();
+
+/** Internal: called by the runtime when a worker starts. */
+export function bindHost(host: object, binding: HostBinding): void {
+  bindings.set(host, binding);
+}
 
 export abstract class JobHost<Q extends QueueDefinition<object> = QueueDefinition> {
   /** A logger named after the concrete worker class. */
   protected readonly logger = new Logger(this.constructor.name);
-
-  /** @internal Set by the runtime when the worker starts. */
-  [HOST_BINDING]?: HostBinding;
 
   /** Runs one attempt of one job. Return a value to store it as the job's result. */
   abstract handle(job: JobOf<JobsOf<Q>>): Promise<unknown>;
@@ -122,7 +125,7 @@ export abstract class JobHost<Q extends QueueDefinition<object> = QueueDefinitio
    * downstream always refuses pauses everything behind it for good.
    */
   protected async pauseQueue(ms: number): Promise<Error> {
-    const binding = this[HOST_BINDING];
+    const binding = bindings.get(this);
 
     if (binding === undefined) {
       throw new Error('pauseQueue() was called before the worker started.');

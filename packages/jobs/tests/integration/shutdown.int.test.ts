@@ -12,6 +12,7 @@ import {
   type JobOf,
   type JobQueue,
 } from '../../src';
+import type { JobsRuntimeImpl } from '../../src/jobs.runtime';
 import {
   bootApp,
   describeRedis,
@@ -44,7 +45,7 @@ const quiet = { log: () => undefined, error: () => undefined };
 async function boot(drainTimeoutMs: number): Promise<{
   queue: JobQueue<Jobs>;
   events: string[];
-  runtime: JobsRuntime;
+  runtime: JobsRuntimeImpl;
 }> {
   prefix = uniquePrefix();
 
@@ -68,7 +69,7 @@ async function boot(drainTimeoutMs: number): Promise<{
   return {
     queue: app.get<JobQueue<Jobs>>(queueToken(slow)),
     events,
-    runtime: app.get(JobsRuntime),
+    runtime: app.get<JobsRuntimeImpl>(JobsRuntime),
   };
 }
 
