@@ -62,9 +62,12 @@ export interface JobsModuleOptions {
   };
   readonly shutdown?: {
     /**
-     * How long draining waits for running jobs. Defaults to 20000 ms, which
-     * leaves room for the rest of the shutdown inside the 25 s deadline of
-     * `installGracefulShutdown` and a 30 s container stop grace period. Past
+     * How long draining waits for running jobs. Defaults to 15000 ms. With
+     * Redis gone the rest of the shutdown needs up to 2 s to hand jobs back,
+     * 1 s for failure records, 2 s to close the queues and 2 s to QUIT, so the
+     * worst case is 22 s: inside the 25 s deadline of `installGracefulShutdown`
+     * with 3 s to spare, and a 30 s container stop grace period. Keep that
+     * sum below the deadline when you change it. Past
      * it, running jobs and sweeps are aborted (their `signal` fires with a
      * `JobShutdownError`) and handed back to the queue without spending an
      * attempt.

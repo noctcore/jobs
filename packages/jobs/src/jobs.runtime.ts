@@ -74,7 +74,7 @@ import { JobTimeoutError, bound, isShutdownAbort } from './timeouts';
  */
 
 /** The default time `drain()` waits for running jobs before it aborts and hands them back. */
-export const DEFAULT_DRAIN_TIMEOUT_MS = 20_000;
+export const DEFAULT_DRAIN_TIMEOUT_MS = 15_000;
 
 /** The default name of the queue that carries sweep ticks. */
 export const DEFAULT_SWEEPS_QUEUE = 'jobs-sweeps';
@@ -87,6 +87,9 @@ const SCHEDULE_AT_BOOT_TIMEOUT_MS = 5_000;
 
 /** How long one Redis QUIT may take at shutdown. */
 const QUIT_TIMEOUT_MS = 2_000;
+
+/** How long closing the queues may take, all of them together, at shutdown. */
+const QUEUE_CLOSE_TIMEOUT_MS = 2_000;
 
 /** The default timeout of one sweep tick. */
 export const DEFAULT_SWEEP_TIMEOUT = '15m';
@@ -449,16 +452,43 @@ export class JobsRuntimeImpl
     }
   }
 
-  private async closeAll(): Promise<void> {
-    await this.drain();
+  /**
+   * Closes every queue, all of them within `QUEUE_CLOSE_TIMEOUT_MS`. A queue
+   * whose Redis stopped answering would otherwise hold its close until the
+   * orchestrator's SIGKILL; past the bound the shutdown moves on and the
+   * producer connection is dropped by the QUIT step.
+   */
+  private async closeQueues(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
 
-    await Promise.all(
+    const limit = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), QUEUE_CLOSE_TIMEOUT_MS);
+      timer.unref();
+    });
+
+    const closed = Promise.all(
       [...this.queues.values()].map((queue) =>
         queue.bull.close().catch((error: unknown) => {
           this.logger.warn('Queue close failed', { queue: queue.name, error: errorMessage(error) });
         }),
       ),
-    );
+    ).then(() => 'closed' as const);
+
+    const outcome = await Promise.race([closed, limit]);
+
+    clearTimeout(timer);
+
+    if (outcome === 'timeout') {
+      this.logger.warn('Queues did not close in time; moving on', {
+        queues: [...this.queues.keys()],
+      });
+    }
+  }
+
+  private async closeAll(): Promise<void> {
+    await this.drain();
+
+    await this.closeQueues();
 
     const outcome: RedisCloseOutcome = await closeRedisClient(this.producer, QUIT_TIMEOUT_MS);
 

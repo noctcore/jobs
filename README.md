@@ -225,7 +225,7 @@ A global module. `forFeature([queues])` makes each queue injectable with `@Injec
 | `sweeps.timeout` | `'15m'` | Tick timeout for sweeps that set none |
 | `sweeps.reconcile` | `true` | Remove schedulers no sweep declares |
 | `sweeps.onError` | none | Called after a sweep fails |
-| `shutdown.drainTimeoutMs` | `20000` | How long draining waits before running jobs are aborted and handed back |
+| `shutdown.drainTimeoutMs` | `15000` | How long draining waits before running jobs are aborted and handed back |
 
 ### `defineQueue<Jobs>(name, policy)`
 
@@ -315,8 +315,9 @@ limit at the same time cannot shorten each other's pause.
 
 `installGracefulShutdown(app, { flush?, drainTimeoutMs?, deadlineMs?, signals? })` handles SIGTERM
 and SIGINT: it drains the workers (running jobs finish, no new ones start, bounded by
-`drainTimeoutMs`), then calls `app.close()`, all within `deadlineMs` (25 s), then `flush` (the time left, at
-least 1 s, then abandoned), then re-raises the signal. A job still running at the drain timeout is aborted (`job.signal` fires)
+`drainTimeoutMs`), then calls `app.close()`, both within `deadlineMs` (25 s), then `flush` (the time left, at
+least 1 s, so up to 1 s past the deadline, then abandoned), then re-raises the signal. The default
+`drainTimeoutMs` is 15 s, so the worst case with Redis gone (22 s) keeps a margin under the deadline. A job still running at the drain timeout is aborted (`job.signal` fires)
 and handed back to the queue without spending an attempt; another worker runs it. Use it instead of `app.enableShutdownHooks()`, not together with
 it. `shutdownGracefully(app, options)` runs the same sequence without touching signals.
 

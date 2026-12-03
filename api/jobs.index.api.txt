@@ -73,7 +73,7 @@ dedupe [const]: { readonly window: (key: DedupeKey, ttl: Duration) => Dedupe; re
 Dedupe [type] = { readonly [dedupeBrand]: true; readonly kind: 'none'; } | { readonly [dedupeBrand]: true; readonly kind: 'window' | 'until' | 'debounce'; readonly id: string; readonly ttlMs?: number; }
 dedupeId [function]: (key: DedupeKey) => string
 DedupeKey [type] = string | readonly string[]
-DEFAULT_DRAIN_TIMEOUT_MS [const]: 20000
+DEFAULT_DRAIN_TIMEOUT_MS [const]: 15000
 DEFAULT_DURATION_BUCKETS [const]: Array<number>
 DEFAULT_JITTER [const]: 0.5
 DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS [const]: 3000
@@ -181,7 +181,7 @@ JobsModuleOptions [interface]
     readonly prefix?: string
     readonly producer?: { /** * Bound on one Redis command and on one whole `add()`, in milliseconds. * Defaults to 3000. While an outage is known, `add()` refuses at once. */ readonly commandTimeoutMs?: number; }
     readonly redisUrl: string
-    readonly shutdown?: { /** * How long draining waits for running jobs. Defaults to 20000 ms, which * leaves room for the rest of the shutdown inside the 25 s deadline of * `installGracefulShutdown` and a 30 s container stop grace period. Past * it, running jobs and sweeps are aborted (their `signal` fires with a * `JobShutdownError`) and handed back to the queue without spending an * attempt. */ readonly drainTimeoutMs?: number; }
+    readonly shutdown?: { /** * How long draining waits for running jobs. Defaults to 15000 ms. With * Redis gone the rest of the shutdown needs up to 2 s to hand jobs back, * 1 s for failure records, 2 s to close the queues and 2 s to QUIT, so the * worst case is 22 s: inside the 25 s deadline of `installGracefulShutdown` * with 3 s to spare, and a 30 s container stop grace period. Keep that * sum below the deadline when you change it. Past * it, running jobs and sweeps are aborted (their `signal` fires with a * `JobShutdownError`) and handed back to the queue without spending an * attempt. */ readonly drainTimeoutMs?: number; }
     readonly sweeps?: { /** The queue that carries sweep ticks. Defaults to `jobs-sweeps`; one per app. */ readonly queue?: string; /** * Sweep ticks one process runs at once. Defaults to the number of * declared sweeps, so each sweep has a slot of its own and a slow one * never delays the others. A tick of a sweep that is still running in * this process is skipped, so one sweep never takes two slots. A lower * value lets sweeps queue behind each other again. */ readonly concurrency?: number; /** * How long one tick may run when the sweep sets no `timeout` of its own. * Defaults to 15 minutes; at most `MAX_JOB_TIMEOUT`. */ readonly timeout?: Duration; /** Remove schedulers no sweep declares at boot. Defaults to true. */ readonly reconcile?: boolean; /** Called after a sweep fails (after the metric and the error report). */ readonly onError?: (sweep: string, error: unknown) => void | Promise<void>; }
     readonly telemetry?: JobsTelemetry
     readonly workers?: boolean
