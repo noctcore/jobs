@@ -70,7 +70,9 @@ keep sweeps idempotent. A lower `sweeps.concurrency` lets sweeps queue behind ea
 
 The method does not need its own `try`/`catch`. A failure or a timeout is counted
 (`sweepFailed(name, reason)`), reported to the error reporter, passed to `sweeps.onError` and
-logged; the next tick is the retry.
+logged; the next tick is the retry. Like a job's failure, this happens once BullMQ has stored the
+failed tick, so each failure is recorded exactly once: a tick that failed after losing its lock is
+not stored, the stalled check runs it again, and only that run's outcome is recorded.
 
 A sweep that silently stops is worse than one that fails, so the runtime also records a
 last-success timestamp. With [Prometheus](/jobs/guides/telemetry/) it is

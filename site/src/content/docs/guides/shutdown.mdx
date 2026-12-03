@@ -40,8 +40,23 @@ while the process shuts down, and may overlap the run on the other replica. Hand
 when a handler has not stopped 5 seconds after its abort. See
 [Timeouts and cancellation](/jobs/guides/timeouts/).
 
-When the hand-back itself fails (the job's lock is already gone), BullMQ's stalled-job check
-returns the job to the queue instead.
+Each hand-back waits at most 1.5 s for Redis, and the worker is closed by force 2 s after the
+abort, so the drain finishes in its bound even with Redis gone. When the hand-back fails, the job is
+not lost, but it takes longer to come back:
+
+- **The job's lock is already gone**: BullMQ's stalled check returns the job to the queue.
+- **Redis is unreachable** at the drain timeout: the job stays active in Redis, with no attempt
+  spent. Once its lock expires, the stalled check of another worker of that queue (or of this app's
+  next boot) moves it back to wait, about `lockDuration` plus `stalledInterval` after the shutdown
+  (30 s plus 30 s with BullMQ's defaults). That recovery uses one of the job's `maxStalledCount`
+  allowance (1 by default): if the job stalls again, BullMQ fails it for good, recorded with
+  `reason: 'stalled'` and passed to `onFinalFailure`. Sweep ticks are never failed for stalling;
+  they always run again.
+
+A job that fails in the drain window (its handler threw while the worker was draining) is still
+recorded in full: once every worker is closed, `drain()` waits for the error reporter and
+`onFinalFailure` still running, for what is left of the drain timeout and at least 1 s, and logs
+the jobs whose records did not finish in time. Keep both hooks short: the process exits right after.
 
 :::caution
 Use `installGracefulShutdown` instead of `app.enableShutdownHooks()`, never together with it: two
