@@ -14,7 +14,7 @@ running when its database connection closes fails half done.
 `installGracefulShutdown(app, options)` handles SIGTERM and SIGINT in this order:
 
 1. **Drain the workers.** They stop taking jobs and wait for the running ones, bounded by
-   `drainTimeoutMs` (20 s by default). This comes before `app.close()`, because Nest runs the other
+   `drainTimeoutMs` (15 s by default). This comes before `app.close()`, because Nest runs the other
    modules' destroy hooks in an order no provider controls. At the drain timeout the jobs still
    running are aborted and handed back (below).
 2. **`app.close()`.** Every Nest hook, the HTTP server, and the jobs runtime's own shutdown, which
@@ -70,7 +70,7 @@ handlers would race to end the process.
 
 | Option | Default | |
 | --- | --- | --- |
-| `drainTimeoutMs` | the module's `shutdown.drainTimeoutMs` (20000) | How long to wait for running jobs |
+| `drainTimeoutMs` | the module's `shutdown.drainTimeoutMs` (15000) | How long to wait for running jobs |
 | `deadlineMs` | `25000` | Bound on the drain and `app.close()`; keep it above the drain timeout |
 | `flush` | none | Flushes telemetry; gets the time left before the deadline, at least 1 s |
 | `signals` | `['SIGTERM', 'SIGINT']` | Signals to handle |
@@ -82,18 +82,24 @@ shutdown you trigger yourself.
 
 ## Choosing the numbers
 
-Keep the worst-case drain below `deadlineMs`, and `deadlineMs` below the grace period. Past the
-drain timeout, draining still needs up to 2 s to hand the aborted jobs back and up to 1 s for the
-failure records of jobs that failed in the drain window, so the worst case is
-`drainTimeoutMs + 2 s + 1 s`. With the defaults that is 20 s + 3 s = 23 s: jobs get 20 s to finish,
-closing and flushing get the 2 s left of the 25 s deadline, and 5 s are left before SIGKILL at a 30 s
-grace period.
+The rule: keep the worst case of the drain and `app.close()` below `deadlineMs`, and `deadlineMs`
+below the orchestrator's grace period. With Redis gone and jobs running to the drain timeout, every
+step spends its bound:
 
-That 2 s is tight: after the queues close, closing them and quitting the producer connection can
-each take up to 2 s with Redis gone, so the worst case of the drain and `app.close()` together is
-`drainTimeoutMs + 2 s + 1 s + 2 s` (the 1 s only when failure records are still running), 25 s with
-the defaults, the deadline itself. A shutdown with Redis gone and jobs running to the drain timeout
-can therefore reach the deadline and exit with code 1 instead of re-raising the signal. The flush
-then still gets its 1 s, so the process leaves at 26 s, 4 s before SIGKILL at a 30 s grace period.
-Leave a margin: lower `drainTimeoutMs`, or raise `deadlineMs` and the orchestrator's grace period
-together. If you raise `drainTimeoutMs`, do the same, or split the work into shorter jobs.
+| Step | Bound |
+| --- | --- |
+| Jobs run | `drainTimeoutMs` |
+| Aborted jobs are handed back | 2 s |
+| Failure records of jobs that failed in the drain window | 1 s (only when some are still running) |
+| Queues close | 2 s, all of them together |
+| Producer QUIT | 2 s |
+
+So the worst case is `drainTimeoutMs + 2 s + 1 s + 2 s + 2 s`. With the defaults that is 15 s + 7 s
+= 22 s: 3 s of margin under the 25 s deadline, and the shutdown still re-raises the signal. Then
+`flush` gets the time left before the deadline (at least 1 s), so the process leaves by 25 s, 5 s
+before SIGKILL at a 30 s grace period. A shutdown that reaches the deadline exits with code 1
+instead of re-raising the signal, and its flush still gets 1 s, so the latest exit is 26 s.
+
+If you raise `drainTimeoutMs` (the default was 20 s before 0.4), raise `deadlineMs` and the
+orchestrator's grace period by the same amount, or split the work into shorter jobs; if you lower
+`deadlineMs`, lower `drainTimeoutMs` with it.

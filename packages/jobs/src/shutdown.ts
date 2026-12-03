@@ -18,12 +18,13 @@ import { JobsRuntime, type DrainResult } from './jobs.runtime';
  * 4. Leave by re-raising the signal, so the orchestrator sees the signal's
  *    exit code, as it would from Nest's own `enableShutdownHooks()`.
  *
- * A deadline bounds the whole sequence below the orchestrator's grace period:
+ * A deadline bounds steps 1 and 2 below the orchestrator's grace period:
  * past it the process flushes and exits non-zero instead of being SIGKILLed
  * mid-flush. The flush is bounded too: it gets the time left before the
- * deadline, and at least `MIN_FLUSH_GRACE_MS`, so the process leaves by the
- * deadline plus that grace at the latest, whatever `flush` does. Do not also call `app.enableShutdownHooks()`: two handlers would
- * race to end the process.
+ * deadline, and at least `MIN_FLUSH_GRACE_MS`, so it may run up to 1 s past
+ * the deadline, and the process leaves by then at the latest, whatever
+ * `flush` does. Do not also call `app.enableShutdownHooks()`: two handlers
+ * would race to end the process.
  */
 
 /** The signals a container runtime and a terminal send to stop a process. */
@@ -49,7 +50,11 @@ export interface GracefulShutdownOptions {
   readonly signals?: readonly NodeJS.Signals[];
   /** How long to wait for running jobs. Defaults to the module's `shutdown.drainTimeoutMs`. */
   readonly drainTimeoutMs?: number;
-  /** Bound on the whole sequence. Defaults to 25000 ms. Keep it above the drain timeout. */
+  /**
+   * Bound on the drain and `app.close()`. Defaults to 25000 ms. Keep it above
+   * the worst case of those steps (`drainTimeoutMs` plus 7 s). The flush may
+   * run up to 1 s past it.
+   */
   readonly deadlineMs?: number;
   /**
    * Flushes telemetry; never fails the shutdown. It gets the time left before
@@ -87,8 +92,10 @@ async function boundedFlush(
   let timer: NodeJS.Timeout | undefined;
 
   const limit = new Promise<'timeout'>((resolve) => {
+    // Not unref'd on purpose: if `flush` waits on something that holds no
+    // handle, this timer keeps the loop alive until the limit, so the caller
+    // still gets its raise or exit(1) instead of Node exiting 0 mid-shutdown.
     timer = setTimeout(() => resolve('timeout'), limitMs);
-    timer.unref();
   });
 
   const run = (async () => flush())().then(

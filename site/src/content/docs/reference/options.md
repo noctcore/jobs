@@ -21,14 +21,14 @@ registers a global module. `JobsModule.forFeature([queues])` makes each queue in
 | `sweeps.timeout` | `'15m'` | Tick timeout for sweeps that set none |
 | `sweeps.reconcile` | `true` | Remove schedulers no sweep declares |
 | `sweeps.onError` | none | Called after a sweep fails |
-| `shutdown.drainTimeoutMs` | `20000` | How long draining waits before running jobs are aborted and handed back |
+| `shutdown.drainTimeoutMs` | `15000` | How long draining waits before running jobs are aborted and handed back |
 
 ## Exported defaults
 
 | Constant | Value |
 | --- | --- |
 | `DEFAULT_PRODUCER_COMMAND_TIMEOUT_MS` | `3000` |
-| `DEFAULT_DRAIN_TIMEOUT_MS` | `20000` |
+| `DEFAULT_DRAIN_TIMEOUT_MS` | `15000` |
 | `DEFAULT_SHUTDOWN_DEADLINE_MS` | `25000` |
 | `DEFAULT_SWEEPS_QUEUE` | `'jobs-sweeps'` |
 | `DEFAULT_SWEEP_TIMEOUT` | `'15m'` |

@@ -101,6 +101,39 @@ describe('a flush that never answers', () => {
     expect(logger.error).toHaveBeenCalledWith('Telemetry flush did not finish in time');
   });
 
+  it('keeps its limit timer referenced, so a flush without an open handle cannot end the process', async () => {
+    const real = globalThis.setTimeout;
+    const timers: NodeJS.Timeout[] = [];
+
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      ...args: Parameters<typeof setTimeout>
+    ) => {
+      const timer = real(...args);
+
+      timers.push(timer);
+
+      return timer;
+    }) as typeof setTimeout);
+
+    let referencedDuringFlush: boolean | undefined;
+
+    try {
+      await shutdownGracefully(fakeApp([]), {
+        logger: quiet,
+        deadlineMs: 50,
+        flush: async () => {
+          // The deadline timer is long done; the newest timer is the flush limit.
+          referencedDuringFlush = timers.at(-1)?.hasRef();
+          await new Promise(() => undefined);
+        },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(referencedDuringFlush).toBe(true);
+  }, 5_000);
+
   it('exits non-zero through the helper, by the deadline', async () => {
     const target = new EventEmitter();
     const exit = vi.fn();

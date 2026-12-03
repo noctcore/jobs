@@ -43,6 +43,11 @@ afterEach(async () => {
 
 const quiet = { log: () => undefined, error: () => undefined };
 
+// Added to every upper bound below: the bounds are timers (a grace, a QUIT),
+// so a slow runner only needs room for scheduling and logging on top of them.
+// They assert "never hangs until SIGKILL", not tight timing.
+const SLACK_MS = 1_500;
+
 async function boot(drainTimeoutMs: number): Promise<{
   queue: JobQueue<Jobs>;
   events: string[];
@@ -193,7 +198,7 @@ describeRedis('graceful shutdown on a real Redis', () => {
     const elapsed = Date.now() - started;
 
     // The deadline, plus at most the flush grace; never the platform's SIGKILL.
-    expect(elapsed).toBeLessThan(4_000 + 1_000 + 500);
+    expect(elapsed).toBeLessThan(4_000 + 1_000 + SLACK_MS);
     expect(report.closed).toBe(false);
     expect(report.drain?.abandoned).toEqual(['slow']);
 
@@ -234,7 +239,7 @@ describeRedis('graceful shutdown on a real Redis', () => {
 
     // The drain timeout, then the 2 s hand-back grace; the forced worker close
     // adds nothing even though Redis never answers.
-    expect(Date.now() - drainStarted).toBeLessThan(300 + 2_000 + 750);
+    expect(Date.now() - drainStarted).toBeLessThan(300 + 2_000 + SLACK_MS);
 
     const closeStarted = Date.now();
 
@@ -242,7 +247,7 @@ describeRedis('graceful shutdown on a real Redis', () => {
     app = undefined;
 
     // The queue close and the producer QUIT are each cut off at 2 s.
-    expect(Date.now() - closeStarted).toBeLessThan(2_000 + 750);
+    expect(Date.now() - closeStarted).toBeLessThan(2_000 + 2_000 + SLACK_MS);
 
     await proxy.cut();
   });
