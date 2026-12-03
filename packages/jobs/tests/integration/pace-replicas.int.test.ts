@@ -55,6 +55,8 @@ describeRedis('pace across replicas on a real Redis', () => {
       class PaceWorker extends JobHost<typeof provider> {
         async handle(_job: JobOf<Jobs>): Promise<void> {
           runs.push({ replica: name, at: Date.now() });
+          // Hold the slot a moment so the limiter's grants spread over both replicas.
+          await new Promise((resolve) => setTimeout(resolve, 150));
         }
       }
 
@@ -79,6 +81,9 @@ describeRedis('pace across replicas on a real Redis', () => {
     }
 
     await waitFor(() => runs.length === total, 20_000);
+
+    // Both replicas took part, or one app alone with a limiter would pass.
+    expect(new Set(runs.map((run) => run.replica)).size).toBe(2);
 
     // 12 jobs at 3 per second cannot finish in under three seconds.
     const times = runs.map((run) => run.at).sort((x, y) => x - y);
