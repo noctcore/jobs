@@ -1,6 +1,6 @@
 // signup.service.ts
 import { Injectable } from '@nestjs/common';
-import { InjectQueue, JobQueue, dedupe } from '@noctcore/jobs';
+import { InjectQueue, dedupe, type JobQueue } from '@noctcore/jobs';
 
 import { mail, type MailJobs } from './mail.queue';
 
