@@ -2,23 +2,29 @@ import type { Logger } from '@nestjs/common';
 import { DelayedError, UnrecoverableError, type Job } from 'bullmq';
 
 import { now } from './clock';
-import { isFinalAttempt, isQueuePauseSignal, type JobHost, type JobRun } from './job-host';
+import { isQueuePauseSignal, type JobHost, type JobRun } from './job-host';
 import { openJobData, type JobContextHook } from './job-context';
 import type { FailureReason, JobsTelemetry, JobSpan } from './telemetry';
 import { JobTimeoutError, bound, isShutdownAbort } from './timeouts';
 
 /**
- * Runs one attempt of one job through its host: the envelope is opened, the
- * producer's context re-entered, the attempt bounded by the queue's timeout
- * and wrapped in a span, and the outcome recorded. Lives apart from the Nest
- * wiring so it can be tested with a plain object standing in for a BullMQ job.
+ * Runs one attempt of one job through its host, and records how jobs fail.
+ * Lives apart from the Nest wiring so it can be tested with a plain object
+ * standing in for a BullMQ job.
  *
- * A job can also fail without `handle()` throwing: BullMQ fails a job that
- * stalled more often than it allows (its worker died or lost the lock) when
- * the next worker fetches it, and never calls the processor.
- * `reportUnrunFailure` gives those the same metric, report and
- * `onFinalFailure`, and `accounted` keeps a failure `runJob` already recorded
- * from being recorded twice.
+ * `runJob` opens the envelope, re-enters the producer's context, bounds the
+ * attempt by the queue's timeout and wraps it in a span. It does NOT count or
+ * report a failure: BullMQ may still be unable to record it (the job's lock
+ * was lost, so the move to the failed set is refused and the stalled check
+ * runs the job again), and a failure reported before BullMQ confirmed it can
+ * be reported twice, or followed by a success.
+ *
+ * `recordFailure` runs from the worker's `failed` event, which BullMQ emits
+ * once per failure it has stored: a retry scheduled or the job in the failed
+ * set. It is the one place that counts a failure and, when it is final, calls
+ * the error reporter and `onFinalFailure`, so every final failure is reported
+ * exactly once, including a job BullMQ failed without calling the processor
+ * (it stalled more often than `maxStalledCount` allows).
  */
 
 export interface RunDeps {
@@ -27,8 +33,6 @@ export interface RunDeps {
   readonly logger: Pick<Logger, 'log' | 'warn' | 'error'>;
   /** The queue's attempt timeout. */
   readonly timeoutMs: number;
-  /** Jobs whose failure this attempt already recorded, for the worker's `failed` listener. */
-  readonly accounted: WeakSet<Job>;
   /** How long a handler may run on after its abort before a warning. Defaults to `ABORT_GRACE_MS`. */
   readonly abortGraceMs?: number;
 }
@@ -40,6 +44,12 @@ export interface RunControl {
   /** BullMQ's cancellation; the runtime cancels running jobs at the drain timeout. */
   readonly signal?: AbortSignal | undefined;
 }
+
+/** The failed reason BullMQ gives a job that stalled more often than `maxStalledCount` allows. */
+export const STALLED_REASON = 'job stalled more than allowable limit';
+
+/** How long a hand-back at shutdown may take before the job is left to the stalled check. */
+export const HAND_BACK_TIMEOUT_MS = 1_500;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -53,7 +63,9 @@ function toFatal(error: unknown): UnrecoverableError {
   return fatalError;
 }
 
-function failureReason(error: unknown): FailureReason {
+function failureReason(error: Error): FailureReason {
+  if (error.message === STALLED_REASON) return 'stalled';
+
   if (error instanceof JobTimeoutError) return 'timeout';
 
   return error instanceof UnrecoverableError && error.cause instanceof JobTimeoutError
@@ -81,67 +93,42 @@ async function guarded(
 
 interface Opened {
   readonly run: JobRun;
-  readonly trace: Readonly<Record<string, string>>;
+  readonly dropped: boolean;
   readonly fields: { queue: string; job: string; jobId: string };
   readonly labels: { queue: string; job: string };
 }
 
-function openRun(job: Job, signal: AbortSignal, deps: RunDeps): Opened {
+function openRun(job: Job, signal: AbortSignal, attempt: number): Opened {
   const opened = openJobData(job.data);
   const jobId = job.id ?? 'unknown';
-  const fields = { queue: job.queueName, job: job.name, jobId };
-
-  if (opened.dropped) {
-    deps.logger.warn('Dropped a malformed job context envelope; the job runs without it', fields);
-  }
 
   const run: JobRun = {
     name: job.name,
     data: opened.data,
     id: jobId,
     queue: job.queueName,
-    attempt: job.attemptsMade + 1,
+    attempt,
     maxAttempts: job.opts.attempts ?? 1,
     context: opened.ctx,
     signal,
     raw: job,
   };
 
-  return { run, trace: opened.trace, fields, labels: { queue: job.queueName, job: job.name } };
-}
-
-/** The error report and `onFinalFailure`, once per job that failed for good. */
-async function reportFinal(host: JobHost, opened: Opened, error: unknown, deps: RunDeps) {
-  const { run, fields, labels } = opened;
-
-  await guarded(
-    deps.logger,
-    'ErrorReporter.report',
-    () =>
-      deps.telemetry.errors?.report(error, {
-        kind: 'job',
-        ...labels,
-        jobId: run.id,
-        attempt: run.attempt,
-        maxAttempts: run.maxAttempts,
-        context: run.context,
-      }),
-    fields,
-  );
-
-  await guarded(
-    deps.logger,
-    'onFinalFailure',
-    () => host.onFinalFailure?.(run as never, error),
-    fields,
-  );
+  return {
+    run,
+    dropped: opened.dropped,
+    fields: { queue: job.queueName, job: job.name, jobId },
+    labels: { queue: job.queueName, job: job.name },
+  };
 }
 
 /**
  * Hands a job (or a sweep tick) back to the queue at shutdown without
  * spending an attempt. It becomes due at once, so another worker (or this
- * app's next boot) runs it. Returns the error that tells BullMQ the job was
- * moved on purpose, for the processor to throw.
+ * app's next boot) runs it. Bounded by `HAND_BACK_TIMEOUT_MS`: with Redis
+ * unreachable the move would wait forever, and the job is then left to the
+ * stalled check. Returns the error that tells BullMQ the job was moved on
+ * purpose, for the processor to throw.
  */
 export async function handBack(
   job: Job,
@@ -149,17 +136,31 @@ export async function handBack(
   logger: Pick<Logger, 'warn'>,
   fields: Record<string, unknown>,
 ): Promise<DelayedError> {
+  let timer: NodeJS.Timeout | undefined;
+
   try {
     if (token === undefined) throw new Error('no lock token');
 
-    await job.moveToDelayed(now().getTime(), token);
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Redis did not answer within ${HAND_BACK_TIMEOUT_MS} ms`)),
+        HAND_BACK_TIMEOUT_MS,
+      );
+    });
+
+    const moved = job.moveToDelayed(now().getTime(), token);
+
+    moved.catch(() => undefined);
+    await Promise.race([moved, timedOut]);
     logger.warn('Job handed back to the queue at shutdown', fields);
   } catch (error) {
-    // The lock is gone: the stalled check returns the job to the queue.
+    // The lock is gone or Redis is unreachable: the stalled check returns the job.
     logger.warn('Could not hand a job back at shutdown; it will return as stalled', {
       ...fields,
       error: errorMessage(error),
     });
+  } finally {
+    clearTimeout(timer);
   }
 
   return new DelayedError();
@@ -174,29 +175,37 @@ export async function runJob(
   const { metrics, tracing } = deps.telemetry;
   const subject = `queue "${job.queueName}" job "${job.name}"`;
 
-  const deadline = bound({
-    timeoutMs: deps.timeoutMs,
-    onTimeout: () => new JobTimeoutError(subject, deps.timeoutMs),
-    cancel: control.signal,
-    lingerGraceMs: deps.abortGraceMs,
-    onLinger: (reason) =>
-      deps.logger.warn(
-        'Handler still running after its signal aborted; it overlaps the retry. Pass job.signal on and keep the handler idempotent',
-        {
-          queue: job.queueName,
-          job: job.name,
-          jobId: job.id ?? 'unknown',
-          worker: host.constructor.name,
-          abortedBy: reason instanceof Error ? reason.name : String(reason),
-        },
-      ),
-  });
-
-  const opened = openRun(job, deadline.signal, deps);
-
+  // The deadline starts inside the attempt, so a tracing adapter that fails
+  // before running it leaves no timer behind.
   const attempt = async (span: JobSpan | undefined): Promise<unknown> => {
+    const deadline = bound({
+      timeoutMs: deps.timeoutMs,
+      onTimeout: () => new JobTimeoutError(subject, deps.timeoutMs),
+      cancel: control.signal,
+      lingerGraceMs: deps.abortGraceMs,
+      onLinger: (reason) =>
+        deps.logger.warn(
+          'Handler still running after its signal aborted; it overlaps the retry. Pass job.signal on and keep the handler idempotent',
+          {
+            queue: job.queueName,
+            job: job.name,
+            jobId: job.id ?? 'unknown',
+            worker: host.constructor.name,
+            abortedBy: reason instanceof Error ? reason.name : String(reason),
+          },
+        ),
+    });
+
+    const opened = openRun(job, deadline.signal, job.attemptsMade + 1);
     const started = performance.now();
     let ok = false;
+
+    if (opened.dropped) {
+      deps.logger.warn(
+        'Dropped a malformed job context envelope; the job runs without it',
+        opened.fields,
+      );
+    }
 
     try {
       const handle = (): Promise<unknown> => host.handle(opened.run as never);
@@ -235,24 +244,10 @@ export async function runJob(
           ? toFatal(thrown)
           : thrown;
 
-      const final = isFinalAttempt(job, error);
-      const reason = failureReason(error);
-
-      deps.accounted.add(job);
       span?.recordException(error);
       span?.setError(errorMessage(error));
-      metrics?.jobFailed?.({ ...opened.labels, final, reason });
 
-      deps.logger.error(final ? 'Job failed for good' : 'Job attempt failed; it will be retried', {
-        ...opened.fields,
-        attempt: opened.run.attempt,
-        maxAttempts: opened.run.maxAttempts,
-        reason,
-        error: errorMessage(error),
-      });
-
-      if (final) await reportFinal(host, opened, error, deps);
-
+      // Counted and reported by recordFailure once BullMQ has stored it.
       throw error;
     } finally {
       deadline.dispose();
@@ -268,51 +263,69 @@ export async function runJob(
       'messaging.system': 'bullmq',
       'messaging.destination.name': job.queueName,
       'messaging.bullmq.job.name': job.name,
-      'messaging.message.id': opened.run.id,
-      'messaging.bullmq.job.attempt': opened.run.attempt,
+      'messaging.message.id': job.id ?? 'unknown',
+      'messaging.bullmq.job.attempt': job.attemptsMade + 1,
     },
-    opened.trace,
+    openJobData(job.data).trace,
     attempt,
   );
 }
 
 /**
- * Records a job that BullMQ failed without this worker's `handle()` throwing
- * for that attempt: a job that stalled more often than allowed (failed by the
- * next worker that fetched it, before the processor), or a result BullMQ
- * could not store. Called from the worker's `failed` event, after the job is
- * in Redis's failed or retry set. Skips a failure `runJob` already recorded.
+ * Records one failure BullMQ has stored, from the worker's `failed` event:
+ * the metric and the log line always, and on a final failure the error
+ * reporter and `onFinalFailure`. BullMQ emits the event once per stored
+ * failure (never when the move was refused because the lock was lost), so
+ * each final failure reaches the reporter and the hook exactly once.
  */
-export async function reportUnrunFailure(
+export async function recordFailure(
   host: JobHost,
   job: Job,
   error: Error,
-  deps: RunDeps,
+  deps: Pick<RunDeps, 'telemetry' | 'logger'>,
 ): Promise<void> {
-  if (deps.accounted.has(job)) return;
-
-  deps.accounted.add(job);
-
   // BullMQ sets finishedOn only when the job reached the failed set for good.
   const final = job.finishedOn !== undefined;
-  const reason: FailureReason = error.message === STALLED_REASON ? 'stalled' : 'error';
-  const opened = openRun(job, AbortSignal.abort(error), deps);
-  // attemptsMade already counts the failed attempt here.
-  const run = { ...opened.run, attempt: Math.max(job.attemptsMade, 1) };
-  const view: Opened = { ...opened, run };
+  const reason = failureReason(error);
 
-  deps.telemetry.metrics?.jobFailed?.({ ...view.labels, final, reason });
+  // attemptsMade already counts the failed attempt here.
+  const { run, fields, labels } = openRun(
+    job,
+    AbortSignal.abort(error),
+    Math.max(job.attemptsMade, 1),
+  );
+
+  deps.telemetry.metrics?.jobFailed?.({ ...labels, final, reason });
 
   deps.logger.error(final ? 'Job failed for good' : 'Job attempt failed; it will be retried', {
-    ...view.fields,
+    ...fields,
     attempt: run.attempt,
     maxAttempts: run.maxAttempts,
     reason,
     error: error.message,
   });
 
-  if (final) await reportFinal(host, view, error, deps);
-}
+  if (!final) return;
 
-/** The failed reason BullMQ gives a job that stalled more often than `maxStalledCount` allows. */
-export const STALLED_REASON = 'job stalled more than allowable limit';
+  await guarded(
+    deps.logger,
+    'ErrorReporter.report',
+    () =>
+      deps.telemetry.errors?.report(error, {
+        kind: 'job',
+        ...labels,
+        jobId: run.id,
+        attempt: run.attempt,
+        maxAttempts: run.maxAttempts,
+        context: run.context,
+      }),
+    fields,
+  );
+
+  await guarded(
+    deps.logger,
+    'onFinalFailure',
+    () => host.onFinalFailure?.(run as never, error),
+    fields,
+  );
+}

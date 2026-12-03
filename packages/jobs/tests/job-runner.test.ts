@@ -1,9 +1,15 @@
 import { DelayedError, RATE_LIMIT_ERROR, UnrecoverableError, type Job } from 'bullmq';
 import { describe, expect, it, vi } from 'vitest';
 
-import { JobHost, isFinalAttempt, type JobOf, type JobRun } from '../src/job-host';
+import {
+  JobHost,
+  isFinalAttempt,
+  isQueuePauseSignal,
+  type JobOf,
+  type JobRun,
+} from '../src/job-host';
 import { ENVELOPE_KEY } from '../src/job-context';
-import { STALLED_REASON, reportUnrunFailure, runJob, type RunDeps } from '../src/job-runner';
+import { STALLED_REASON, recordFailure, runJob, type RunDeps } from '../src/job-runner';
 import type { QueueDefinition } from '../src/policy';
 import type { FailureContext, JobsMetrics } from '../src/telemetry';
 import { JobShutdownError, JobTimeoutError } from '../src/timeouts';
@@ -77,11 +83,37 @@ function deps(extra: Partial<RunDeps> = {}): RunDeps & {
     context: undefined,
     logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
     timeoutMs: 5_000,
-    accounted: new WeakSet<Job>(),
     metrics,
     reports,
     ...extra,
   };
+}
+
+/**
+ * What BullMQ does with an error the processor threw: it stores the failure
+ * (a retry, or the failed set with finishedOn), counts the attempt, then
+ * emits `failed`, whose listener is recordFailure.
+ */
+async function runAsBullMq(host: JobHost, job: Job, d: RunDeps): Promise<unknown> {
+  const error = await runJob(host, job, d).then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+
+  if (!(error instanceof Error) || isQueuePauseSignal(error) || error instanceof DelayedError) {
+    return error;
+  }
+
+  const final = isFinalAttempt(job, error);
+  const stored = job as { attemptsMade: number; finishedOn?: number };
+
+  stored.attemptsMade += 1;
+
+  if (final) stored.finishedOn = Date.now();
+
+  await recordFailure(host, job, error, d);
+
+  return error;
 }
 
 describe('isFinalAttempt', () => {
@@ -165,7 +197,10 @@ describe('runJob', () => {
 
     const d = deps();
 
-    await expect(runJob(host, fakeJob({ attemptsMade: 0 }), d)).rejects.toThrow('relay down');
+    expect(await runAsBullMq(host, fakeJob({ attemptsMade: 0 }), d)).toHaveProperty(
+      'message',
+      'relay down',
+    );
 
     expect(d.metrics.jobFailed).toHaveBeenCalledWith({
       queue: 'mail',
@@ -185,7 +220,10 @@ describe('runJob', () => {
 
     const d = deps();
 
-    await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toThrow('relay down');
+    expect(await runAsBullMq(host, fakeJob({ attemptsMade: 2 }), d)).toHaveProperty(
+      'message',
+      'relay down',
+    );
 
     expect(d.metrics.jobFailed).toHaveBeenCalledWith({
       queue: 'mail',
@@ -219,9 +257,7 @@ describe('runJob', () => {
 
     const d = deps();
 
-    const error: unknown = await runJob(host, fakeJob({ attemptsMade: 0 }), d).catch(
-      (e: unknown) => e,
-    );
+    const error = await runAsBullMq(host, fakeJob({ attemptsMade: 0 }), d);
 
     expect(error).toBeInstanceOf(UnrecoverableError);
     expect((error as Error).message).toBe('no such user');
@@ -235,7 +271,11 @@ describe('runJob', () => {
 
     const d = deps();
 
-    await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toThrow(RATE_LIMIT_ERROR);
+    expect(await runAsBullMq(host, fakeJob({ attemptsMade: 2 }), d)).toHaveProperty(
+      'message',
+      RATE_LIMIT_ERROR,
+    );
+
     expect(d.metrics.jobFailed).not.toHaveBeenCalled();
     expect(d.reports).toHaveLength(0);
     expect(host.finals).toHaveLength(0);
@@ -262,7 +302,11 @@ describe('runJob', () => {
       },
     });
 
-    await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toThrow('relay down');
+    expect(await runAsBullMq(host, fakeJob({ attemptsMade: 2 }), d)).toHaveProperty(
+      'message',
+      'relay down',
+    );
+
     expect(d.logger.warn).toHaveBeenCalledTimes(2);
   });
 
@@ -332,7 +376,7 @@ describe('runJob: the timeout', () => {
     });
 
     const d = deps({ timeoutMs: 30 });
-    const error: unknown = await runJob(host, fakeJob(), d).catch((e: unknown) => e);
+    const error = await runAsBullMq(host, fakeJob(), d);
 
     expect(error).toBeInstanceOf(JobTimeoutError);
     expect((error as Error).message).toBe('queue "mail" job "send" ran past its 30 ms timeout.');
@@ -354,7 +398,7 @@ describe('runJob: the timeout', () => {
     const host = new Host(forever);
     const d = deps({ timeoutMs: 20 });
 
-    await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toBeInstanceOf(
+    expect(await runAsBullMq(host, fakeJob({ attemptsMade: 2 }), d)).toBeInstanceOf(
       JobTimeoutError,
     );
 
@@ -372,7 +416,7 @@ describe('runJob: the timeout', () => {
   it('warns, naming the job, when a handler ignores its signal past the grace', async () => {
     const d = deps({ timeoutMs: 20, abortGraceMs: 30 });
 
-    await expect(runJob(new Host(forever), fakeJob(), d)).rejects.toBeInstanceOf(JobTimeoutError);
+    expect(await runAsBullMq(new Host(forever), fakeJob(), d)).toBeInstanceOf(JobTimeoutError);
     expect(d.logger.warn).not.toHaveBeenCalled();
 
     await vi.waitFor(() =>
@@ -399,7 +443,7 @@ describe('runJob: the timeout', () => {
         }),
     );
 
-    await expect(runJob(host, fakeJob(), d)).rejects.toBeInstanceOf(JobTimeoutError);
+    expect(await runAsBullMq(host, fakeJob(), d)).toBeInstanceOf(JobTimeoutError);
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(d.logger.warn).not.toHaveBeenCalled();
   });
@@ -413,13 +457,38 @@ describe('runJob: the timeout', () => {
 
     const d = deps({ timeoutMs: 20 });
 
-    await expect(runJob(new Classifying(forever), fakeJob(), d)).rejects.toBeInstanceOf(
+    expect(await runAsBullMq(new Classifying(forever), fakeJob(), d)).toBeInstanceOf(
       UnrecoverableError,
     );
 
     expect(d.metrics.jobFailed).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'timeout' }),
     );
+  });
+});
+
+describe('runJob: a tracing adapter that throws', () => {
+  it('leaves no deadline timer behind when the adapter fails without running the attempt', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const d = deps({
+        telemetry: {
+          tracing: {
+            inject: () => undefined,
+            runInSpan: () => Promise.reject(new Error('tracer broke')),
+          },
+        },
+      });
+
+      await expect(runJob(new Host(async () => 'ok'), fakeJob(), d)).rejects.toThrow(
+        'tracer broke',
+      );
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -483,15 +552,13 @@ describe('runJob: shutdown', () => {
   });
 });
 
-describe('reportUnrunFailure', () => {
-  it('records a job that stalled past the limit as a final failure, once', async () => {
+describe('recordFailure', () => {
+  it('records a job that stalled past the limit as a final failure', async () => {
     const host = new Host(async () => 'never called');
     const d = deps();
     const job = fakeJob({ attemptsMade: 1, finishedOn: Date.now() });
-    const error = new UnrecoverableError(STALLED_REASON);
 
-    await reportUnrunFailure(host, job, error, d);
-    await reportUnrunFailure(host, job, error, d);
+    await recordFailure(host, job, new UnrecoverableError(STALLED_REASON), d);
 
     expect(host.seen).toHaveLength(0);
 
@@ -508,32 +575,11 @@ describe('reportUnrunFailure', () => {
     expect(host.finals[0]?.job.signal.aborted).toBe(true);
   });
 
-  it('skips a failure runJob already recorded', async () => {
-    const host = new Host(async () => {
-      throw new Error('relay down');
-    });
-
-    const d = deps();
-    const job = fakeJob({ attemptsMade: 2 });
-
-    await expect(runJob(host, job, d)).rejects.toThrow('relay down');
-    await reportUnrunFailure(host, job, new Error('relay down'), d);
-
-    expect(d.metrics.jobFailed).toHaveBeenCalledOnce();
-    expect(d.reports).toHaveLength(1);
-    expect(host.finals).toHaveLength(1);
-  });
-
   it('counts a failure BullMQ will retry without reporting it', async () => {
     const host = new Host(async () => 'ok');
     const d = deps();
 
-    await reportUnrunFailure(
-      host,
-      fakeJob({ attemptsMade: 1 }),
-      new Error('cannot store result'),
-      d,
-    );
+    await recordFailure(host, fakeJob({ attemptsMade: 1 }), new Error('cannot store result'), d);
 
     expect(d.metrics.jobFailed).toHaveBeenCalledWith({
       queue: 'mail',
@@ -542,6 +588,23 @@ describe('reportUnrunFailure', () => {
       reason: 'error',
     });
 
+    expect(d.reports).toHaveLength(0);
+    expect(host.finals).toHaveLength(0);
+  });
+});
+
+describe('runJob alone', () => {
+  it('never counts or reports a failure BullMQ has not stored yet', async () => {
+    const host = new Host(async () => {
+      throw new Error('relay down');
+    });
+
+    const d = deps();
+
+    // The last attempt: before, this reported at once, even if BullMQ then
+    // refused the move because the lock was lost.
+    await expect(runJob(host, fakeJob({ attemptsMade: 2 }), d)).rejects.toThrow('relay down');
+    expect(d.metrics.jobFailed).not.toHaveBeenCalled();
     expect(d.reports).toHaveLength(0);
     expect(host.finals).toHaveLength(0);
   });

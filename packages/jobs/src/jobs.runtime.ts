@@ -35,7 +35,7 @@ import { now } from './clock';
 import { toMilliseconds } from './duration';
 import { HOST_BINDING, JobHost } from './job-host';
 import { JobQueue } from './job-queue';
-import { handBack, reportUnrunFailure, runJob } from './job-runner';
+import { handBack, recordFailure, runJob } from './job-runner';
 import { JOBS_OPTIONS, type JobsModuleOptions } from './jobs.options';
 import {
   assertName,
@@ -67,12 +67,13 @@ import { JobTimeoutError, bound, isShutdownAbort } from './timeouts';
  * Nothing holds a worker slot forever: every attempt and every sweep tick is
  * bounded by its timeout, and at the drain timeout the running ones are
  * aborted and handed back to the queue. Sweeps get a slot each, so one slow
- * sweep never delays the others. A job BullMQ fails without `handle()`
- * throwing (it stalled too often) still reaches the metric, the error
- * reporter and `onFinalFailure`, through the worker's `failed` event.
+ * sweep never delays the others. Failures are counted and reported from the
+ * worker's `failed` event, after BullMQ stored them, so a final failure
+ * reaches the error reporter and `onFinalFailure` exactly once, whether
+ * `handle()` threw or BullMQ failed a job that stalled too often.
  */
 
-/** The default time `drain()` waits for running jobs before it abandons them. */
+/** The default time `drain()` waits for running jobs before it aborts and hands them back. */
 export const DEFAULT_DRAIN_TIMEOUT_MS = 20_000;
 
 /** The default name of the queue that carries sweep ticks. */
@@ -90,7 +91,11 @@ const QUIT_TIMEOUT_MS = 2_000;
 /** The default timeout of one sweep tick. */
 export const DEFAULT_SWEEP_TIMEOUT = '15m';
 
-/** How long aborted jobs get to be handed back at the drain timeout before the worker is closed anyway. */
+/**
+ * How long aborted jobs get to be handed back at the drain timeout before the
+ * worker is closed by force. Above the hand-back's own bound, so a hand-back
+ * that reaches Redis finishes first.
+ */
 const HAND_BACK_GRACE_MS = 2_000;
 
 /** What `drain()` reports. */
@@ -261,8 +266,12 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
 
   /**
    * Stops every worker from taking new jobs and waits up to `timeoutMs` for the
-   * running ones. A worker still busy after that is closed anyway: its jobs'
-   * locks lapse and another worker picks them up as stalled. Idempotent.
+   * running ones. Jobs still running after that are aborted (their `signal`
+   * fires with a `JobShutdownError`) and handed back to the queue without
+   * spending an attempt, and the worker is closed by force after a short
+   * grace. A job whose hand-back fails (lock gone, Redis unreachable) returns
+   * through the stalled check. Resolves within `timeoutMs` plus that grace,
+   * even with Redis gone. Idempotent.
    */
   drain(timeoutMs?: number): Promise<DrainResult> {
     this.draining ??= this.drainWorkers(
@@ -299,7 +308,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
 
         clearTimeout(timer);
 
-        if (outcome === 'timeout') await this.abortRunning(name, worker);
+        if (outcome === 'timeout') await this.abortRunning(name, worker, finished);
         else await worker.close();
 
         return [name, outcome] as const;
@@ -324,10 +333,17 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
 
   /**
    * Aborts the jobs a worker is still running (their signal fires with a
-   * `JobShutdownError`), gives them a moment to be handed back to the queue,
-   * then closes the worker, by force if a hand-back hangs.
+   * `JobShutdownError`), waits up to `HAND_BACK_GRACE_MS` for them to be
+   * handed back (each hand-back is bounded on its own), then closes the
+   * worker by force. Only the forced close is ever called here: BullMQ keeps
+   * the first `close()` it was given, so a plain close that hangs on an
+   * unreachable Redis could never be upgraded to a forced one.
    */
-  private async abortRunning(name: string, worker: BullWorker): Promise<void> {
+  private async abortRunning(
+    name: string,
+    worker: BullWorker,
+    finished: Promise<unknown>,
+  ): Promise<void> {
     worker.cancelAllJobs('shutdown');
 
     let timer: NodeJS.Timeout | undefined;
@@ -337,18 +353,16 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       timer.unref();
     });
 
-    const closed = worker.close().then(
-      () => 'closed' as const,
-      () => 'closed' as const,
-    );
-
-    const outcome = await Promise.race([closed, grace]);
+    const outcome = await Promise.race([finished.then(() => 'settled' as const), grace]);
 
     clearTimeout(timer);
 
-    if (outcome === 'closed') return;
+    if (outcome === 'timeout') {
+      this.logger.warn('Aborted jobs did not settle in time; closing the worker by force', {
+        queue: name,
+      });
+    }
 
-    this.logger.warn('Hand-back did not finish in time; worker closed by force', { queue: name });
     await worker.close(true);
   }
 
@@ -428,7 +442,6 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       context: this.options.context,
       logger: new Logger(metatype.name),
       timeoutMs: definition.policy.timeoutMs,
-      accounted: new WeakSet<Job>(),
     };
 
     this.startWorker(
@@ -437,7 +450,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       {
         concurrency: definition.policy.concurrency,
         limiter,
-        onFailed: (job, error) => reportUnrunFailure(host, job, error, deps),
+        onFailed: (job, error) => recordFailure(host, job, error, deps),
       },
     );
   }
@@ -480,7 +493,13 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     }
 
     worker.on('stalled', (jobId: string) => {
-      void this.recordStall(name, jobId);
+      this.recordStall(name, jobId).catch((metricError: unknown) => {
+        this.logger.warn('Recording a stalled job threw; ignored', {
+          queue: name,
+          jobId,
+          error: errorMessage(metricError),
+        });
+      });
     });
 
     this.workers.set(name, worker);
