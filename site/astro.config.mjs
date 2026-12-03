@@ -118,6 +118,7 @@ export default defineConfig({
           label: 'Reference',
           items: [
             { label: 'Module options', link: '/reference/options/' },
+            { label: 'Stability and support', link: '/reference/stability/' },
             jobsApiGroup,
             { label: 'Changelog', link: '/changelog/' },
           ],
