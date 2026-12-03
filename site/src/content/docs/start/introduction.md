@@ -54,5 +54,5 @@ integration suites against a real Redis for outages, retries, dedupe, pauses, sw
 ## Status
 
 0.x: the API may change between minor versions. Pin an exact version and read the
-[changelog](/jobs/reference/changelog/) before you upgrade. Releases are published to npm with
+[changelog](/jobs/changelog/) before you upgrade. Releases are published to npm with
 provenance.
