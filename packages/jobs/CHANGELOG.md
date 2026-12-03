@@ -1,5 +1,17 @@
 # @noctcore/jobs
 
+## 0.3.0
+
+Release notes for the publish run with this version, with every package it published and the full text of each entry: [2026-12-03.2](https://github.com/noctcore/jobs/releases/tag/2026-12-03.2).
+
+### Minor Changes
+
+- Trim the public API to what the docs describe, and publish the stability policy: what is semver API, which stored and observable formats are promised, the support matrix and the road to 1.0. ([#28](https://github.com/noctcore/jobs/pull/28), [docs](https://noctcore.github.io/jobs/reference/stability/))
+
+  **Behaviour change:** `JobsRuntime` is now an abstract class that carries only its four documented members (`queue`, `drain`, `whenSweepsScheduled`, `scheduledSweeps`); `producerConnection` and `close` are no longer part of the public type. `JobQueue` is now an interface, so `new JobQueue(...)` and `instanceof JobQueue` are gone; its `pause` member is gone too (use `pauseFor`). `JobHost` no longer carries the internal host binding in its type. These names are no longer exported: `JOBS_OPTIONS`, `ENVELOPE_KEY`, `QueuePause`, `producerConnectionOptions`, `workerConnectionOptions`. A throwing `close()` can no longer hide the configuration error that failed the boot.
+
+  **Action needed:** take the shared producer client from your own ioredis client or `resolveConnection()`, not from `JobsRuntime.producerConnection`; import `JobQueue` as a type (`import { type JobQueue }`; a value import no longer compiles under `verbatimModuleSyntax`), drop any `new JobQueue(...)`, `instanceof JobQueue` and `queue.pause` use and inject the queue with `@InjectQueue` or `queueToken()`; for `_jobs` use the string, it is a documented format; build your own options with `resolveConnection()` instead of `producerConnectionOptions()` or `workerConnectionOptions()`. A type that extended `JobsRuntime` or injected `JOBS_OPTIONS` has no replacement.
+
 ## 0.2.0
 
 Release notes for the publish run with this version, with every package it published and the full text of each entry: [2026-12-03](https://github.com/noctcore/jobs/releases/tag/2026-12-03).
