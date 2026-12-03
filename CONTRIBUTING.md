@@ -69,11 +69,15 @@ bun run services:down
 | Integration on real Redis | `integration · redis` | `bun run services:up && bun run test:integration` |
 | The oldest peers the ranges allow | `peer range floor` | see `.github/workflows/ci.yml` |
 | A changeset on every package change | `changeset status` | `bun run changeset` |
+| Changesets in the entry format | `changeset status` | `bun run check:changesets` |
 | CodeQL, dependency review | `codeql`, `dependency review` | CI only |
 
 ## Changesets
 
-A pull request that changes the published package carries a changeset (`bun run changeset`).
+A pull request that changes the published package carries a changeset (`bun run changeset`)
+written for someone reading the changelog, in the entry format of
+[.changeset/README.md](.changeset/README.md): a one-line summary, then the optional
+`Behaviour change:`, `Action needed:` and `Docs:` paragraphs. `bun run check:changesets` checks it.
 Changes that release nothing opt out with `bun run changeset --empty`.
 
 ## Releasing
