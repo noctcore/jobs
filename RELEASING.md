@@ -6,18 +6,32 @@ publishing (GitHub OIDC), so there is no npm token anywhere, and every version c
 
 ## The flow
 
-1. **Pull requests carry a changeset.** A PR that changes the package runs `bun run changeset`; a
-   PR that releases nothing runs `bun run changeset --empty`. The `changeset status` check
-   enforces it.
-2. **Merging to `main` opens or updates the "Version Packages" PR.** The workflow runs
-   `changeset version` (through `bun run version-packages`), which bumps the version and writes the
-   CHANGELOG, then refreshes `bun.lock`.
-3. **Review the Version Packages PR.** Check the version and the changelog text. Edit a changeset on
-   `main` if the wording is wrong, and the PR updates itself.
+1. **Pull requests carry a changeset.** A PR that changes the package runs `bun run changeset`,
+   in the entry format of [.changeset/README.md](.changeset/README.md); a PR that releases nothing
+   runs `bun run changeset --empty`. The `changeset status` check enforces it, and
+   `bun run check:changesets` fails a changeset that breaks the format.
+2. **Merging to `main` opens or updates the "Version Packages" PR.** Its version step
+   (`bun run version-packages`, which runs `harness release-notes version`) bumps the version,
+   writes the package CHANGELOG, records the publish run in `changelog/releases.json` and rewrites
+   the root `CHANGELOG.md`, so the PR shows the exact notes. It then refreshes `bun.lock`.
+3. **Review the Version Packages PR.** Check the version and the notes. Edit a changeset on
+   `main` if the wording is wrong, and the PR updates itself. The PR is pushed with `GITHUB_TOKEN`,
+   so GitHub starts no CI for it: close and reopen it (or push an empty commit to its branch) so
+   the required checks run.
 4. **Merging the Version Packages PR publishes.** With no changesets pending, the workflow builds
    and tests, then runs `bun run release` (`changeset publish`). The new version goes to npm with
-   provenance, and the workflow pushes a `@noctcore/jobs@<version>` tag and creates a GitHub
-   release for it.
+   provenance, the workflow pushes a `@noctcore/jobs@<version>` tag, and the step after it creates
+   one GitHub release for the publish run, named and tagged by the date of its version step
+   (`2026-12-02`; a second run that day is `2026-12-02.2`), listing every package and version it
+   published.
+
+If the publish worked but the GitHub release was not created, run the `release` workflow by hand
+from `main`: with nothing pending, it creates the missing release for the newest run when every
+per-package tag of it exists, and does nothing when the release is already there. The docs
+changelog page (`/changelog/`) is rebuilt from the same data file.
+
+Pending changesets combine: two minors waiting at once release as one minor. Merge the Version
+Packages PR between them to keep them as separate versions.
 
 The release job runs only on `main`. Never run `npm publish` by hand for a real version and never
 push release tags by hand. If a run fails halfway, re-run the failed workflow: `changeset publish`
