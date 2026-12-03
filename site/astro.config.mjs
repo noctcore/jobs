@@ -29,6 +29,8 @@ export default defineConfig({
   site: 'https://noctcore.github.io',
   base: '/jobs',
   trailingSlash: 'always',
+  // The Changelog page moved from /reference/changelog/ when the release notes were adopted.
+  redirects: { '/reference/changelog': '/jobs/changelog/' },
   integrations: [
     starlight({
       title: '@noctcore/jobs',
@@ -116,7 +118,7 @@ export default defineConfig({
           items: [
             { label: 'Module options', link: '/reference/options/' },
             jobsApiGroup,
-            { label: 'Changelog', link: '/reference/changelog/' },
+            { label: 'Changelog', link: '/changelog/' },
           ],
         },
       ],

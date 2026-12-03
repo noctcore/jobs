@@ -35,7 +35,7 @@
 
 > [!NOTE]
 > **0.x.** The API may change between minor versions. Pin an exact version and read the
-> [changelog](https://noctcore.github.io/jobs/reference/changelog/) before you upgrade.
+> [changelog](https://noctcore.github.io/jobs/changelog/) before you upgrade.
 
 ## What it is
 
