@@ -98,6 +98,14 @@ export const DEFAULT_SWEEP_TIMEOUT = '15m';
  */
 const HAND_BACK_GRACE_MS = 2_000;
 
+/**
+ * The least time `drain()` gives failure records still running when the last
+ * worker closed (the error report and `onFinalFailure` of a job that failed
+ * in the drain window). They get whatever is left of the drain timeout, and
+ * at least this.
+ */
+const FAILURE_RECORD_GRACE_MS = 1_000;
+
 /** What `drain()` reports. */
 export interface DrainResult {
   /** Queues whose worker finished its running jobs in time. */
@@ -149,6 +157,8 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
   private sweepsScheduled: Promise<void> = Promise.resolve();
   private readonly runningSweeps = new Set<string>();
   private readonly sweepTimeouts = new Map<string, number>();
+  /** Failure records in flight (started from `failed` events), with what they record. */
+  private readonly pendingRecords = new Map<Promise<void>, { queue: string; jobId: string }>();
 
   constructor(
     @Inject(JOBS_OPTIONS) private readonly options: JobsModuleOptions,
@@ -270,8 +280,12 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
    * fires with a `JobShutdownError`) and handed back to the queue without
    * spending an attempt, and the worker is closed by force after a short
    * grace. A job whose hand-back fails (lock gone, Redis unreachable) returns
-   * through the stalled check. Resolves within `timeoutMs` plus that grace,
-   * even with Redis gone. Idempotent.
+   * through the stalled check. Once every worker is closed it waits for the
+   * failure records still running (the error report and `onFinalFailure` of
+   * a job that failed in the drain window), for what is left of `timeoutMs`
+   * and at least `FAILURE_RECORD_GRACE_MS`, and logs the ones that did not
+   * finish. Resolves within `timeoutMs` plus those two graces, even with
+   * Redis gone. Idempotent.
    */
   drain(timeoutMs?: number): Promise<DrainResult> {
     this.draining ??= this.drainWorkers(
@@ -289,6 +303,8 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
   }
 
   private async drainWorkers(timeoutMs: number): Promise<DrainResult> {
+    const deadline = now().getTime() + timeoutMs;
+
     const outcomes = await Promise.all(
       [...this.workers].map(async ([name, worker]) => {
         let timer: NodeJS.Timeout | undefined;
@@ -314,6 +330,10 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
         return [name, outcome] as const;
       }),
     );
+
+    // Every worker is closed, so no new failure records start. A job that
+    // failed in the drain window may still be reporting; let it finish.
+    await this.awaitRecords(Math.max(deadline - now().getTime(), FAILURE_RECORD_GRACE_MS));
 
     const result: DrainResult = {
       drained: outcomes.filter(([, outcome]) => outcome === 'drained').map(([name]) => name),
@@ -364,6 +384,35 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     }
 
     await worker.close(true);
+  }
+
+  /**
+   * Waits up to `limitMs` for the failure records still in flight, and names
+   * the ones that did not finish: the process is about to exit, so their
+   * report or `onFinalFailure` may never complete.
+   */
+  private async awaitRecords(limitMs: number): Promise<void> {
+    if (this.pendingRecords.size === 0) return;
+
+    let timer: NodeJS.Timeout | undefined;
+
+    const limit = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), limitMs);
+      timer.unref();
+    });
+
+    const outcome = await Promise.race([
+      Promise.allSettled([...this.pendingRecords.keys()]).then(() => 'settled' as const),
+      limit,
+    ]);
+
+    clearTimeout(timer);
+
+    if (outcome === 'timeout') {
+      this.logger.warn('Failure records still running at the drain limit; they may not finish', {
+        pending: [...this.pendingRecords.values()],
+      });
+    }
   }
 
   private async closeAll(): Promise<void> {
@@ -482,13 +531,18 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       worker.on('failed', (job: Job | undefined, error: Error) => {
         if (job === undefined) return;
 
-        onFailed(job, error).catch((hookError: unknown) => {
-          this.logger.warn('Recording a failed job threw; ignored', {
-            queue: name,
-            jobId: job.id,
-            error: errorMessage(hookError),
-          });
-        });
+        const record: Promise<void> = onFailed(job, error)
+          .catch((hookError: unknown) => {
+            this.logger.warn('Recording a failed job threw; ignored', {
+              queue: name,
+              jobId: job.id,
+              error: errorMessage(hookError),
+            });
+          })
+          .finally(() => this.pendingRecords.delete(record));
+
+        // Tracked so drain() can wait for it: the process exits right after.
+        this.pendingRecords.set(record, { queue: name, jobId: job.id ?? 'unknown' });
       });
     }
 
@@ -526,6 +580,48 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     });
 
     this.options.telemetry?.metrics?.jobStalled?.({ queue, job });
+  }
+
+  /**
+   * Records one failed sweep tick BullMQ has stored, from the sweep worker's
+   * `failed` event: the metric, the log line, the error report and
+   * `sweeps.onError`, each exactly once. A tick that failed after losing its
+   * lock is never stored, so it is not recorded here; the stalled check runs
+   * it again. BullMQ never fails a scheduler's tick for stalling, so the
+   * reason is the timeout or the error the tick threw.
+   */
+  private async recordSweepFailure(job: Job, error: Error): Promise<void> {
+    const sweep = job.name;
+    const jobId = job.id ?? 'unknown';
+    const reason = error instanceof JobTimeoutError ? 'timeout' : 'error';
+    const { metrics, errors } = this.options.telemetry ?? {};
+
+    const guard = async (hook: string, fn: () => unknown): Promise<void> => {
+      try {
+        await fn();
+      } catch (hookError) {
+        this.logger.warn('Sweep error hook threw; ignored', {
+          sweep,
+          hook,
+          error: errorMessage(hookError),
+        });
+      }
+    };
+
+    await guard('JobsMetrics.sweepFailed', () => metrics?.sweepFailed?.(sweep, reason));
+
+    this.logger.error('Sweep failed; the next tick runs as scheduled', {
+      sweep,
+      jobId,
+      reason,
+      error: error.message,
+    });
+
+    await guard('ErrorReporter.report', () =>
+      errors?.report(error, { kind: 'sweep', sweep, jobId }),
+    );
+
+    await guard('sweeps.onError', () => this.options.sweeps?.onError?.(sweep, error));
   }
 
   private discoverSweeps(): DiscoveredSweep[] {
@@ -634,7 +730,10 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
       this.startWorker(
         queueName,
         (job, token, signal) => this.runSweep(byName, job, token, signal),
-        { concurrency: definition.policy.concurrency },
+        {
+          concurrency: definition.policy.concurrency,
+          onFailed: (job, error) => this.recordSweepFailure(job, error),
+        },
       );
     }
 
@@ -755,7 +854,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
     }
 
     const timeoutMs = this.sweepTimeouts.get(name) ?? toMilliseconds(DEFAULT_SWEEP_TIMEOUT, name);
-    const { metrics, errors, tracing } = this.options.telemetry ?? {};
+    const { metrics, tracing } = this.options.telemetry ?? {};
 
     const deadline = bound({
       timeoutMs,
@@ -792,27 +891,7 @@ export class JobsRuntime implements OnApplicationBootstrap, OnModuleDestroy, OnA
           throw await handBack(job, token, this.logger, { sweep: name, jobId });
         }
 
-        const reason = error instanceof JobTimeoutError ? 'timeout' : 'error';
-
-        metrics?.sweepFailed?.(name, reason);
-
-        this.logger.error('Sweep failed; the next tick runs as scheduled', {
-          sweep: name,
-          jobId,
-          reason,
-          error: errorMessage(error),
-        });
-
-        try {
-          errors?.report(error, { kind: 'sweep', sweep: name, jobId });
-          await this.options.sweeps?.onError?.(name, error);
-        } catch (hookError) {
-          this.logger.warn('Sweep error hook threw; ignored', {
-            sweep: name,
-            error: errorMessage(hookError),
-          });
-        }
-
+        // Recorded by recordSweepFailure once BullMQ has stored it.
         throw error;
       }
     };
