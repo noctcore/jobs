@@ -74,6 +74,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bun run test
+      # The release plan decides what a push to main does.
+      - run: bun run test:scripts
 
   # The integration suite against real Redis, started from the repo's own
   # docker-compose.yml (a service container cannot pass --requirepass, which
