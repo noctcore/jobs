@@ -6,13 +6,9 @@
  *   opened or updated (no approval needed, nothing is published).
  * - `unpublished=true`: no changesets are pending and at least one public package
  *   has a version npm does not know yet, so the publish job (which waits for the
- *   `release` environment) has something to do.
+ *   `release` environment) has something to do. The packages version on their own
+ *   (`independent` in .noctcore/release-notes.json), so each one is asked for.
  * - both false: nothing to do, and nobody is asked for an approval.
- *
- * A pending changeset is what the Changesets action counts as one: a `.changeset/*.md`
- * that is not a README or an agent instruction file, plus the ones in
- * `.changeset/pre/` unless prerelease mode is on (`pre.json` mode `pre`), so that
- * `changeset pre exit` sends the stable version to the Version Packages PR.
  *
  * npm is asked with `npm view <name>@<version> version` (no token, no shell): exit 0
  * with the version on stdout means published, an E404 means not on npm, and anything
@@ -23,8 +19,6 @@
  * published, because npm shows a trusted publish a few minutes after the job ends. The name
  * and version read from each manifest must look like a package name and a semver
  * version before they reach the command.
- *
- * A private package is never published, so it never counts.
  *
  * With GITHUB_OUTPUT set (in the workflow) the two values are appended to it; the
  * values are always printed too, so `bun scripts/release-plan.ts` shows the plan
@@ -43,10 +37,12 @@ export interface Manifest {
   private?: boolean;
 }
 
-/** Markdown files `@changesets/read` never takes for a changeset, as it matches them. */
-const NOT_CHANGESETS = [/^README\.md$/iu, /^(?:AGENTS|CLAUDE|GEMINI)\.md$/u];
+/** Markdown in `.changeset` that changesets never reads as a changeset. */
+const NOT_CHANGESETS = [/^README\.md$/iu, /^AGENTS\.md$/u, /^CLAUDE\.md$/u, /^GEMINI\.md$/u];
 
-function changesetsIn(dir: string): string[] {
+function changesetFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+
   return readdirSync(dir).filter(
     (file) =>
       file.endsWith('.md') &&
@@ -55,18 +51,21 @@ function changesetsIn(dir: string): string[] {
   );
 }
 
+/**
+ * The changesets the Changesets action would see, so the plan and the action never
+ * disagree (`readChangesetState` over `@changesets/read`): the ones in `.changeset`
+ * and the ones in `.changeset/pre`, which holds what each prerelease consumed. The
+ * latter do not count while `pre.json` says `pre`; after `changeset pre exit` they do.
+ */
 function pendingChangesets(root: string): string[] {
   const dir = join(root, '.changeset');
   const preFile = join(dir, 'pre.json');
-  const consumedDir = join(dir, 'pre');
 
   const inPreMode =
     existsSync(preFile) &&
     (JSON.parse(readFileSync(preFile, 'utf8')) as { mode?: unknown }).mode === 'pre';
 
-  const consumed = !inPreMode && existsSync(consumedDir) ? changesetsIn(consumedDir) : [];
-
-  return [...changesetsIn(dir), ...consumed];
+  return [...changesetFiles(dir), ...(inPreMode ? [] : changesetFiles(join(dir, 'pre')))];
 }
 
 function publicPackages(root: string): Manifest[] {
@@ -135,8 +134,9 @@ export const runCommand: Runner = (command, args) =>
     : toRun(spawnSync(command, args, { encoding: 'utf8', timeout: TIMEOUT_MS }));
 
 /**
- * The tag the release workflow pushes for a version of one package. The dated tag
- * of a publish run is not used: it names no package and no version.
+ * The tag the release workflow pushes for a version of one package. The date tag
+ * of the combined GitHub release is not used: it names a publish run, not a
+ * version, and is created only after the per-package tags exist.
  */
 export function releaseTag({ name, version }: Manifest): string {
   return `${name}@${version}`;
@@ -214,7 +214,7 @@ export interface Plan {
   unpublished: boolean;
 }
 
-/** The plan for the tree at `root`. npm and git are asked only with no changeset pending. */
+/** Reads the tree at `root` and says which path a push to main takes. */
 export function planRelease(
   root: string,
   run: Runner,
