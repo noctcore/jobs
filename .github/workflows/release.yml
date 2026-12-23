@@ -14,8 +14,9 @@ name: release
 #            rewrites the root CHANGELOG.md, so the PR shows the exact notes that will
 #            be published. It publishes nothing, holds no OIDC token and needs no
 #            approval.
-#   publish  Runs when no changesets are pending and a version is not on npm yet (the
-#            push that merged the Version Packages PR), or on a manual run from main.
+#   publish  Runs when no changesets are pending and either a version is not on npm
+#            yet (the push that merged the Version Packages PR) or the run is a
+#            manual one from main.
 #            It carries `environment: release`: the run stops until the environment's
 #            required reviewer approves, then builds, tests, publishes and creates the
 #            GitHub release. A push with nothing to publish skips this job, so nobody
@@ -39,6 +40,9 @@ name: release
 # second run that day `2026-12-02.2`), listing every package and version it published,
 # with notes rendered from changelog/releases.json. Tags and the release are created
 # only when something was published, so a run with nothing to publish creates none.
+#
+# A failed or rejected publish is retried by re-running that run, which plans at its own
+# commit: a manual run takes the version path once a new changeset is on main.
 #
 # If the publish succeeded but the release step did not (or failed before it), run the
 # workflow by hand from main: with no changesets pending, the publish job runs (after
@@ -136,7 +140,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Waits here for the environment's required reviewer. The prompt appears only when
-    # a version is waiting to be published (or on a manual run), never on a Version PR update.
+    # a version is waiting to be published (or on a manual run with no changesets pending),
+    # never on a Version PR update.
     environment: release
     permissions:
       contents: write # release tags and the GitHub release (via the API)
@@ -156,6 +161,7 @@ jobs:
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false # no npm cache is restored into a release job
       - name: Require npm with trusted publishing support
         run: |
           npm --version
