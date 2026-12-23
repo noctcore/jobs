@@ -9,6 +9,11 @@
  *   `release` environment) has something to do.
  * - both false: nothing to do, and nobody is asked for an approval.
  *
+ * A pending changeset is what the Changesets action counts as one: a `.changeset/*.md`
+ * that is not a README or an agent instruction file, plus the ones in
+ * `.changeset/pre/` unless prerelease mode is on (`pre.json` mode `pre`), so that
+ * `changeset pre exit` sends the stable version to the Version Packages PR.
+ *
  * npm is asked with `npm view <name>@<version> version` (no token, no shell): exit 0
  * with the version on stdout means published, an E404 means not on npm, and anything
  * else (a network error, a registry outage, unexpected output) fails the run:
@@ -26,7 +31,7 @@
  * locally.
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,10 +43,30 @@ export interface Manifest {
   private?: boolean;
 }
 
-function pendingChangesets(root: string): string[] {
-  return readdirSync(join(root, '.changeset')).filter(
-    (file) => file.endsWith('.md') && file !== 'README.md',
+/** Markdown files `@changesets/read` never takes for a changeset, as it matches them. */
+const NOT_CHANGESETS = [/^README\.md$/iu, /^(?:AGENTS|CLAUDE|GEMINI)\.md$/u];
+
+function changesetsIn(dir: string): string[] {
+  return readdirSync(dir).filter(
+    (file) =>
+      file.endsWith('.md') &&
+      !file.startsWith('.') &&
+      !NOT_CHANGESETS.some((pattern) => pattern.test(file)),
   );
+}
+
+function pendingChangesets(root: string): string[] {
+  const dir = join(root, '.changeset');
+  const preFile = join(dir, 'pre.json');
+  const consumedDir = join(dir, 'pre');
+
+  const inPreMode =
+    existsSync(preFile) &&
+    (JSON.parse(readFileSync(preFile, 'utf8')) as { mode?: unknown }).mode === 'pre';
+
+  const consumed = !inPreMode && existsSync(consumedDir) ? changesetsIn(consumedDir) : [];
+
+  return [...changesetsIn(dir), ...consumed];
 }
 
 function publicPackages(root: string): Manifest[] {
