@@ -29,7 +29,8 @@ publishing (GitHub OIDC), so there is no npm token anywhere, and every version c
    published.
 
 If the publish worked but the GitHub release was not created, run the `release` workflow by hand
-from `main` and approve it: with nothing pending, it creates the missing release for the newest run when every
+from `main`: with no changesets pending, the `publish` job starts, and once approved it creates the
+missing release for the newest run when every
 per-package tag of it exists, and does nothing when the release is already there. The docs
 changelog page (`/changelog/`) is rebuilt from the same data file.
 
@@ -37,17 +38,26 @@ Pending changesets combine: two minors waiting at once release as one minor. Mer
 Packages PR between them to keep them as separate versions.
 
 The release jobs run only on `main`. Never run `npm publish` by hand for a real version and never
-push release tags by hand. If a run fails halfway, re-run the failed workflow: `changeset publish`
-skips versions that already exist on npm.
+push release tags by hand.
+
+## When a publish fails or is rejected
+
+Re-run the original run from the Actions page. A re-run plans at that run's own commit, and
+`changeset publish` publishes only what is not on npm yet. After a publish that stopped part way,
+the GitHub release may then need one manual run from `main`.
+
+A manual run does not replace the re-run once a new changeset has landed on `main`: it sees the
+pending changeset, takes the Version Packages path and publishes nothing.
 
 ## The release approval
 
 `release.yml` has three jobs. `plan` (read only) picks the path. `version` (write token, no OIDC)
 opens or updates the Version Packages PR, with no approval. `publish` is the only job with
 `id-token: write` and the only one in `environment: release`. It runs only when no changesets are
-pending and a public package's version is not on npm, or on a manual run from `main`, and it stops
-until the environment's required reviewer approves the run in the Actions UI (or a repository admin
-bypasses the protection). A push with nothing to publish skips it.
+pending and either a public package's version is not on npm or the run is a manual one from `main`.
+It stops until the environment's required reviewer approves the run in the Actions UI (or a
+repository admin bypasses the protection). A push with nothing to publish skips it, and so does any
+run with changesets pending, manual or not.
 
 A run waiting for approval holds the workflow's concurrency group, and the group never cancels a run
 in flight, so later pushes to `main` queue behind it: the Version Packages PR is not updated until
@@ -85,21 +95,30 @@ published when its `@noctcore/jobs@<version>` tag exists on origin.
 1. Keep the `release` environment (repository Settings, Environments): the owner as required
    reviewer, deployment branches limited to `main`. A job that names an environment that does not
    exist makes GitHub create it with no protection.
-2. Bind the npm trusted publisher to the environment `release`. Until then npm accepts the old
-   binding, which names no environment: publishing keeps working, but the approval is not enforced,
-   because anyone who can push a branch could run a `release.yml` without `environment:` and without
-   the `main` guard. A connection cannot be edited, so revoke the old one and add a new one (run it
-   logged in to npm with 2FA):
+2. Right after the change that adds the environment is merged, delete every trusted publisher
+   connection that names no environment, on every package at once. Until then the approval is not
+   enforced: anyone who can push a branch could run a `release.yml` without `environment:` and
+   without the `main` guard. With the connection gone, publishing fails closed until step 3. (The
+   npm docs list the environment as an optional field of a connection and do not say what one
+   without it accepts, so both sentences are inferences.) Run these logged in to npm with 2FA:
 
    ```sh
    npx npm@12 trust list @noctcore/jobs
    npx npm@12 trust revoke @noctcore/jobs --id=<id of each entry without the release environment>
+   npx npm@12 trust list @noctcore/jobs
+   ```
+
+3. Add the connection bound to `release`, with `npm publish` allowed, only while that package's
+   `publish` run is waiting for approval, then approve the run. A new connection expires if it has
+   not published within 2 days, and an expired one must be deleted before a new one is added.
+
+   ```sh
    npx npm@12 trust github @noctcore/jobs --repo noctcore/jobs --file release.yml --env release --allow-publish
    npx npm@12 trust list @noctcore/jobs
    ```
 
-   A new connection that has not published within 2 days expires, so do this just before you merge
-   a Version Packages PR. If it expires, delete it and create it again.
+   Packages that are released separately are bound separately, each at its own first publish after
+   this change. Packages in one fixed version group publish together and are bound together.
 
 ### Once, for the first publish
 
