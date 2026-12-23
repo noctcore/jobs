@@ -129,9 +129,9 @@ including the shutdown suite, run on Linux only. Run production workers on Linux
 `@noctcore/jobs` reaches 1.0 in this order: more 0.x minors for the items below, then a release
 candidate (`1.0.0-rc.N`, published on the `rc` dist-tag), then 1.0. There is no target date.
 
-1.0 waits for a real consumer to run the package in production for one release cycle: Aldra, with
-`@Sweep` and the queues, is that consumer. The release candidate is what it runs. A problem found
-there is fixed in another release candidate, and the soak starts again for the parts it touched.
+1.0 waits for a real consumer to run the package in production for one release cycle: a consumer
+app, with `@Sweep` and the queues, is that consumer. The release candidate is what it runs. A problem
+found there is fixed in another release candidate, and the soak starts again for the parts it touched.
 
 The checklist, kept in sync with the tracking issue
 ([#20](https://github.com/noctcore/jobs/issues/20)):
@@ -146,6 +146,6 @@ The checklist, kept in sync with the tracking issue
 - [ ] The should-have items in [#20](https://github.com/noctcore/jobs/issues/20) that are decided to
       land before 1.0
 - [ ] A release candidate published on the `rc` dist-tag
-- [ ] One release cycle of Aldra running the release candidate in production, with no breaking change
-      needed
+- [ ] One release cycle of a consumer app running the release candidate in production, with no
+      breaking change needed
 - [ ] 1.0.0
