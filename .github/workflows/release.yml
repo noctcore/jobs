@@ -29,8 +29,8 @@ name: release
 # `changeset publish`. Each package goes to npm through trusted publishing (OIDC:
 # `id-token: write`, npm 11.5.1+, no npm token), with provenance from
 # publishConfig.provenance and NPM_CONFIG_PROVENANCE. A trusted publisher (repository
-# `noctcore/jobs`, workflow `release.yml`) is registered on npm for every package;
-# a new package name needs one before its first publish (see RELEASING.md).
+# `noctcore/jobs`, workflow `release.yml`, environment `release`) must be registered on
+# npm for every package before it can publish from here (see RELEASING.md).
 #
 # changesets/action v2 creates the version commit and pushes the per-package release
 # tags (`@noctcore/<name>@<version>`) through the GitHub API with the `github-token`
@@ -41,15 +41,15 @@ name: release
 # with notes rendered from changelog/releases.json. Tags and the release are created
 # only when something was published, so a run with nothing to publish creates none.
 #
-# A failed or rejected publish is retried by re-running that run, which plans at its own
-# commit: a manual run takes the version path once a new changeset is on main.
+# A failed, rejected or cancelled publish is retried by re-running that run, which plans
+# at its own commit: a manual run takes the version path once a new changeset is on main.
 #
 # If the publish succeeded but the release step did not (or failed before it), run the
 # workflow by hand from main: with no changesets pending, the publish job runs (after
-# approval) and its release step creates the
-# missing release for the newest run when every per-package tag of it exists, and does
-# nothing when the release is already there. Without the tags it fails when a package is
-# on npm at its version (or npm cannot be asked), and does nothing only when none is.
+# approval) and its release step creates the missing release for the newest run when
+# every per-package tag of it exists, and does nothing when the release is already
+# there. Without the tags it fails when a package is on npm at its version (or npm
+# cannot be asked), and does nothing only when none is.
 #
 # The Version Packages PR is pushed with GITHUB_TOKEN, and GitHub starts no workflow
 # for a push made with that token, so its checks do not run on their own. Close and
@@ -112,6 +112,11 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true # no bun binary cache is restored into a release job
+      # The version step runs `harness` under node, which needs Node 22 or later.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - run: bun install --frozen-lockfile
       - name: Create or update the Version Packages PR
         id: changesets
