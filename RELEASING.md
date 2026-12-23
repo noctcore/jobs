@@ -28,11 +28,7 @@ publishing (GitHub OIDC), so there is no npm token anywhere, and every version c
    (`2026-12-02`; a second run that day is `2026-12-02.2`), listing every package and version it
    published.
 
-If the publish worked but the GitHub release was not created, run the `release` workflow by hand
-from `main`: with no changesets pending, the `publish` job starts, and once approved it creates the
-missing release for the newest run when every
-per-package tag of it exists, and does nothing when the release is already there. The docs
-changelog page (`/changelog/`) is rebuilt from the same data file.
+The docs changelog page (`/changelog/`) is rebuilt from the same data file as the release notes.
 
 Pending changesets combine: two minors waiting at once release as one minor. Merge the Version
 Packages PR between them to keep them as separate versions.
@@ -42,12 +38,27 @@ push release tags by hand.
 
 ## When a publish fails or is rejected
 
-Re-run the original run from the Actions page. A re-run plans at that run's own commit, and
-`changeset publish` publishes only what is not on npm yet. After a publish that stopped part way,
-the GitHub release may then need one manual run from `main`.
+A re-run of a run from its page under Actions plans at that run's own commit, where nothing was
+pending. A manual run plans at the tip of `main`: once a new changeset has landed there, it takes
+the Version Packages path and publishes nothing.
 
-A manual run does not replace the re-run once a new changeset has landed on `main`: it sees the
-pending changeset, takes the Version Packages path and publishes nothing.
+Never re-run an old publish once a newer version is on npm: it may move the `latest` tag back to the
+older one (inferred, not tested).
+
+- **The publish was rejected, or failed before the package was published:** re-run the original run.
+  With nothing new pending on `main`, a manual run does the same.
+- **GitHub cancelled a queued run because a newer push replaced it in the queue:** the same, re-run
+  the cancelled run.
+- **The publish stopped part way:** re-run the original run; do not start a manual one. The re-run
+  publishes only what is not on npm. If npm has the version but the `@noctcore/jobs@<version>` tag
+  is missing, the release step refuses, and the tag and the release need a person.
+- **The package and its tag are published but the GitHub release is missing:** run the `release`
+  workflow by hand from `main` and approve `publish`. It creates the release of the newest publish
+  run, and does nothing when the release is already there. With a changeset pending on `main`, a
+  manual run does not get there: on an up to date `main` with the tags fetched, run
+  `bun install --frozen-lockfile` and `bun run release-notes release --recover` (needs
+  `gh auth login`). If a newer Version Packages PR has merged since, check out the
+  `@noctcore/jobs@<version>` tag of the missing release first.
 
 ## The release approval
 
@@ -116,6 +127,9 @@ published when its `@noctcore/jobs@<version>` tag exists on origin.
    npx npm@12 trust github @noctcore/jobs --repo noctcore/jobs --file release.yml --env release --allow-publish
    npx npm@12 trust list @noctcore/jobs
    ```
+
+   A connection can only be added to a name that exists on npm, so a new package name is first
+   created with a placeholder publish (step 1 of the next section).
 
    Packages that are released separately are bound separately, each at its own first publish after
    this change. Packages in one fixed version group publish together and are bound together.
