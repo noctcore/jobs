@@ -40,7 +40,8 @@ push release tags by hand.
 
 A re-run of a run from its page under Actions plans at that run's own commit, where nothing was
 pending. A manual run plans at the tip of `main`: once a new changeset has landed there, it takes
-the Version Packages path and publishes nothing.
+the Version Packages path and publishes nothing. The `plan` job of such a run warns about a version
+it leaves unpublished.
 
 Never re-run an old publish once a newer version is on npm: it may move the `latest` tag back to the
 older one (inferred, not tested).
