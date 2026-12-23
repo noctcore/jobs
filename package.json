@@ -13,8 +13,7 @@
   "scripts": {
     "build": "bun run --filter './packages/*' build",
     "typecheck": "bun run --filter '*' typecheck && tsc -p scripts",
-    "test": "bun run --filter '*' test",
-    "test:scripts": "bun test ./scripts/",
+    "test": "bun run --filter '*' test && bun test ./scripts/",
     "test:integration": "bun run --filter '*' test:integration",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -25,7 +24,7 @@
     "check:deps": "bun scripts/check-runtime-deps.ts",
     "check:workflows": "bun scripts/check-workflows.ts",
     "api:update": "bun scripts/api-snapshot.ts",
-    "gate": "bun run format:check && bun run build && bun run typecheck && bun run lint && bun run check:api && bun run check:deps && bun run check:workflows && bun run check:package && bun run test:scripts && bun run test && bun run test:integration",
+    "gate": "bun run format:check && bun run build && bun run typecheck && bun run lint && bun run check:api && bun run check:deps && bun run check:workflows && bun run check:package && bun run test && bun run test:integration",
     "changeset": "changeset",
     "version-packages": "harness release-notes version && bun install --lockfile-only && bun install --lockfile-only",
     "check:changesets": "harness release-notes check",
