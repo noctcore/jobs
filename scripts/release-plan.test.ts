@@ -404,6 +404,7 @@ describe('release-plan.ts run by the workflow', () => {
 interface Job {
   if?: string;
   needs?: string;
+  outputs?: unknown;
   environment?: unknown;
   permissions?: unknown;
   steps: { id?: string; run?: string }[];
@@ -446,6 +447,13 @@ describe('release.yml guards the approval', () => {
       "needs.plan.outputs.changesets == 'false' && " +
         "(needs.plan.outputs.unpublished == 'true' || github.event_name == 'workflow_dispatch')",
     );
+  });
+
+  test('plan passes each output through under its own name', () => {
+    expect(plan?.outputs).toEqual({
+      changesets: '${{ steps.plan.outputs.changesets }}',
+      unpublished: '${{ steps.plan.outputs.unpublished }}',
+    });
   });
 
   test('the plan step runs this script', () => {
