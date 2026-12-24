@@ -18,7 +18,9 @@ publishing (GitHub OIDC), so there is no npm token anywhere, and every version c
 3. **Review the Version Packages PR.** Check the version and the notes. Edit a changeset on
    `main` if the wording is wrong, and the PR updates itself. The PR is pushed with `GITHUB_TOKEN`,
    so GitHub starts no CI for it: close and reopen it (or push an empty commit to its branch) so
-   the required checks run.
+   the required checks run. Its body may say to publish to npm yourself or to set up the
+   Changesets action for it: ignore that text, publishing happens in the `publish` job after the
+   approval.
 4. **Merging the Version Packages PR publishes, after an approval.** With no changesets pending and
    a version that npm does not have, the `publish` job starts and waits for the `release`
    environment's required reviewer. Once approved it builds and tests, then runs
@@ -34,7 +36,8 @@ Pending changesets combine: two minors waiting at once release as one minor. Mer
 Packages PR between them to keep them as separate versions.
 
 The release jobs run only on `main`. Never run `npm publish` by hand for a real version and never
-push release tags by hand.
+push release tags by hand, with one exception: a version that is on npm without its tag (see "On npm
+but not tagged" below).
 
 ## When a publish fails or is rejected
 
@@ -54,9 +57,28 @@ unpublished and the next Version Packages PR publishes a newer one.
   With nothing new pending on `main`, a manual run does the same.
 - **GitHub cancelled a queued run because a newer push replaced it in the queue:** the same, re-run
   the cancelled run.
+- **A change with no changeset (a dependency update) was merged after a rejected or partial
+  publish:** it starts a new publish run from the newer commit. Reject that run and re-run the
+  original one.
 - **The publish stopped part way:** re-run the original run; do not start a manual one. The re-run
-  publishes only what is not on npm. If npm has the version but the `@noctcore/jobs@<version>` tag
-  is missing, the release step refuses, and the tag and the release need a person.
+  publishes only what is not on npm. If npm then has the version but there is no tag, see the next
+  item.
+- **On npm but not tagged:** a re-run of the original run ends green without creating the tag or the
+  GitHub release, and a manual run with no changesets pending fails at its release step, saying that
+  they need a person. Take the commit of the run that published (its page under Actions shows it),
+  then tag it and create the release from that tag:
+
+  ```sh
+  git fetch origin --tags
+  git tag '@noctcore/jobs@<version>' '<commit of the publishing run>'
+  git push origin '@noctcore/jobs@<version>'
+  git checkout '@noctcore/jobs@<version>'
+  bun install --frozen-lockfile
+  bun run release-notes release --recover   # needs gh auth login
+  ```
+
+  With several packages in that publish run, tag each one that was published on that same commit
+  before the last command.
 - **The package and its tag are published but the GitHub release is missing:** run the `release`
   workflow by hand from `main` and approve `publish`. It creates the release of the newest publish
   run, and does nothing when the release is already there. With a changeset pending on `main`, a
@@ -64,6 +86,8 @@ unpublished and the next Version Packages PR publishes a newer one.
   `bun install --frozen-lockfile` and `bun run release-notes release --recover` (needs
   `gh auth login`). If a newer Version Packages PR has merged since, check out the
   `@noctcore/jobs@<version>` tag of the missing release first.
+- **After creating the release of an older version**, GitHub marks it "Latest". Set the newest
+  release back: `gh release edit <tag of the newest release> --latest`.
 
 ## The release approval
 
@@ -96,8 +120,9 @@ published when its `@noctcore/jobs@<version>` tag exists on origin.
 2. Copy the settings of `noctcore/auth`:
    - the `main` ruleset: pull request required, the required checks
      `build · lint · typecheck · package shape`, `test`, `test · windows`,
-     `integration · redis`, `peer range floor (nest 11.0.0, bullmq 6.3.0, ioredis 5.4.0)` and
-     `changeset status`, no force push, no deletion;
+     `integration · redis`, `peer range floor (nest 11.0.0, bullmq 6.3.0, ioredis 5.4.0)`,
+     `changeset status`, `codeql · javascript-typescript` and `dependency review`, no force push,
+     no deletion;
    - Actions: "Allow GitHub Actions to create and approve pull requests" on (the Version Packages
      PR), and workflow permissions read-only by default (each workflow asks for what it needs);
    - private vulnerability reporting, Dependabot alerts and security updates, secret scanning and
@@ -120,7 +145,8 @@ published when its `@noctcore/jobs@<version>` tag exists on origin.
 
    ```sh
    npx npm@12 trust list @noctcore/jobs
-   npx npm@12 trust revoke @noctcore/jobs --id=<id of each entry without the release environment>
+   # one revoke per entry without the release environment, with its id from the list
+   npx npm@12 trust revoke @noctcore/jobs --id='<id>'
    npx npm@12 trust list @noctcore/jobs
    ```
 
