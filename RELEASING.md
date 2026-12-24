@@ -46,6 +46,10 @@ it leaves unpublished.
 Never re-run an old publish once a newer version is on npm: it may move the `latest` tag back to the
 older one (inferred, not tested).
 
+GitHub allows a re-run only up to 30 days after the run first started; after that, a manual run
+publishes the version while no changeset is pending on `main`, and otherwise that version stays
+unpublished and the next Version Packages PR publishes a newer one.
+
 - **The publish was rejected, or failed before the package was published:** re-run the original run.
   With nothing new pending on `main`, a manual run does the same.
 - **GitHub cancelled a queued run because a newer push replaced it in the queue:** the same, re-run
@@ -91,9 +95,9 @@ published when its `@noctcore/jobs@<version>` tag exists on origin.
 1. Create the public repository `noctcore/jobs` and push `main`.
 2. Copy the settings of `noctcore/auth`:
    - the `main` ruleset: pull request required, the required checks
-     `build · lint · typecheck · package shape`, `test`, `test · windows`, `integration · redis`,
-     `peer range floor (nest 11.0.0, bullmq 6.3.0, ioredis 5.4.0)` and `changeset status`, no force
-     push, no deletion;
+     `build · lint · typecheck · package shape`, `test`, `test · windows`,
+     `integration · redis`, `peer range floor (nest 11.0.0, bullmq 6.3.0, ioredis 5.4.0)` and
+     `changeset status`, no force push, no deletion;
    - Actions: "Allow GitHub Actions to create and approve pull requests" on (the Version Packages
      PR), and workflow permissions read-only by default (each workflow asks for what it needs);
    - private vulnerability reporting, Dependabot alerts and security updates, secret scanning and
@@ -125,7 +129,8 @@ published when its `@noctcore/jobs@<version>` tag exists on origin.
    not published within 2 days, and an expired one must be deleted before a new one is added.
 
    ```sh
-   npx npm@12 trust github @noctcore/jobs --repo noctcore/jobs --file release.yml --env release --allow-publish
+   npx npm@12 trust github @noctcore/jobs --repo noctcore/jobs --file release.yml \
+     --env release --allow-publish
    npx npm@12 trust list @noctcore/jobs
    ```
 
@@ -145,7 +150,15 @@ first, then the workflow publishes 0.1.0.
 
    ```sh
    mkdir jobs-placeholder && cd jobs-placeholder
-   printf '{ "name": "@noctcore/jobs", "version": "0.0.1", "description": "Placeholder; the first release is 0.1.0.", "license": "MIT", "repository": { "type": "git", "url": "git+https://github.com/noctcore/jobs.git" } }\n' > package.json
+   cat > package.json <<'EOF'
+   {
+     "name": "@noctcore/jobs",
+     "version": "0.0.1",
+     "description": "Placeholder; the first release is 0.1.0.",
+     "license": "MIT",
+     "repository": { "type": "git", "url": "git+https://github.com/noctcore/jobs.git" }
+   }
+   EOF
    printf '# @noctcore/jobs\n\nPlaceholder. See https://github.com/noctcore/jobs\n' > README.md
    npm publish --access public
    npm deprecate @noctcore/jobs@0.0.1 "Placeholder, use 0.1.0 or later."
@@ -156,7 +169,8 @@ first, then the workflow publishes 0.1.0.
    environment `release`, with `npm publish` allowed) or from the command line:
 
    ```sh
-   npx npm@12 trust github @noctcore/jobs --repo noctcore/jobs --file release.yml --env release --allow-publish
+   npx npm@12 trust github @noctcore/jobs --repo noctcore/jobs --file release.yml \
+     --env release --allow-publish
    ```
 
    Run the first CI publish soon after: a trust configuration that has never been used can expire
@@ -165,8 +179,8 @@ first, then the workflow publishes 0.1.0.
    disallow tokens", so trusted publishing is the only way in.
 4. Merge the first pull request into `main` (it carries `.changeset/first-release.md`). The release
    workflow opens the Version Packages PR for `0.1.0`; review the changelog and merge it. The
-   workflow publishes `@noctcore/jobs@0.1.0` (after the approval) with provenance, tags it and creates the GitHub
-   release.
+   workflow publishes `@noctcore/jobs@0.1.0` (after the approval) with provenance, tags it and
+   creates the GitHub release.
 5. Check the result: `npm view @noctcore/jobs@0.1.0 dist.attestations` shows the provenance, and
    the npm page shows the "Built and signed on GitHub Actions" badge.
 
