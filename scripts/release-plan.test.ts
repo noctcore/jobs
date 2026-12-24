@@ -199,7 +199,8 @@ describe('planRelease', () => {
     expect(plan).toEqual({ changesets: true, unpublished: false });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toStartWith('::warning::@noctcore/jobs-extra@0.2.0 is not on npm');
-    expect(lines[0]).toContain('Re-run the original run');
+    expect(lines[0]).toContain('If an earlier run should have published it, re-run that run');
+    expect(lines[0]).toContain('A new package is first published by the run');
   });
 
   test('a failing lookup on the version path warns and does not fail the plan', () => {

@@ -232,8 +232,9 @@ function warnLeftBehind(root: string, run: Runner, log: (line: string) => void):
     for (const { name, version } of unpublishedVersions(root, run, log))
       log(
         `::warning::${name}@${version} is not on npm and this run will not publish it, ` +
-          'because changesets are pending. Re-run the original run that should have published ' +
-          'it, from the Actions page (see RELEASING.md).',
+          'because changesets are pending. If an earlier run should have published it, re-run ' +
+          'that run from the Actions page. A new package is first published by the run that ' +
+          'finds no changesets pending (see RELEASING.md).',
       );
   } catch (error) {
     const reason = String(error).replace(/\s+/gu, ' ');
