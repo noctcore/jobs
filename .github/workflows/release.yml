@@ -1,22 +1,36 @@
 name: release
 
-# Changesets two-phase release:
-#   - PRs land with a changeset (`bun run changeset`) describing which packages bump.
-#   - On push to main, if changesets are pending, the Changesets bot opens or updates a
-#     "Version Packages" PR. Its version step (`bun run version-packages`, which runs
-#     `harness release-notes version`) reads the pending changesets and their PRs, runs
-#     `changeset version` (versions and package CHANGELOGs), then records the publish run
-#     in changelog/releases.json and rewrites the root CHANGELOG.md, so the PR shows the
-#     exact notes that will be published.
-#   - Merging that PR (no pending changesets) runs the publish step, then creates one
-#     GitHub release for the publish run.
+# Changesets two-phase release, in three jobs so that only publishing waits for an
+# approval:
+#
+#   plan     Decides the path from the tree (`scripts/release-plan.ts`): changesets
+#            pending, or no changesets and a package version npm does not have yet,
+#            or neither. It holds a read token and nothing else.
+#   version  Runs when changesets are pending. The Changesets action opens or updates
+#            the "Version Packages" PR. Its version step (`bun run version-packages`,
+#            which runs `harness release-notes version`) reads the pending changesets
+#            and their PRs, runs `changeset version` (versions and package
+#            CHANGELOGs), then records the publish run in changelog/releases.json and
+#            rewrites the root CHANGELOG.md, so the PR shows the exact notes that will
+#            be published. It publishes nothing, holds no OIDC token and needs no
+#            approval.
+#   publish  Runs when no changesets are pending and either a version is not on npm
+#            yet (the push that merged the Version Packages PR) or the run is a
+#            manual one from main.
+#            It carries `environment: release`: the run stops until the environment's
+#            required reviewer approves, then builds, tests, publishes and creates the
+#            GitHub release. A push with nothing to publish skips this job, so nobody
+#            is asked to approve a no-op.
+#
+# The `release` environment (required reviewer, deployment branches limited to main)
+# is repository configuration, set by the owner; see RELEASING.md.
 #
 # Live publishing: the publish step is `bun run release`, which builds and runs
 # `changeset publish`. Each package goes to npm through trusted publishing (OIDC:
 # `id-token: write`, npm 11.5.1+, no npm token), with provenance from
 # publishConfig.provenance and NPM_CONFIG_PROVENANCE. A trusted publisher (repository
-# `noctcore/jobs`, workflow `release.yml`) is registered on npm for every package;
-# a new package name needs one before its first publish (see RELEASING.md).
+# `noctcore/jobs`, workflow `release.yml`, environment `release`) must be registered on
+# npm for every package before it can publish from here (see RELEASING.md).
 #
 # changesets/action v2 creates the version commit and pushes the per-package release
 # tags (`@noctcore/<name>@<version>`) through the GitHub API with the `github-token`
@@ -27,11 +41,15 @@ name: release
 # with notes rendered from changelog/releases.json. Tags and the release are created
 # only when something was published, so a run with nothing to publish creates none.
 #
+# A failed, rejected or cancelled publish is retried by re-running that run, which plans
+# at its own commit: a manual run takes the version path once a new changeset is on main.
+#
 # If the publish succeeded but the release step did not (or failed before it), run the
-# workflow by hand from main: with no changesets pending, the release step creates the
-# missing release for the newest run when every per-package tag of it exists, and does
-# nothing when the release is already there. Without the tags it fails when a package is
-# on npm at its version (or npm cannot be asked), and does nothing only when none is.
+# workflow by hand from main: with no changesets pending, the publish job runs (after
+# approval) and its release step creates the missing release for the newest run when
+# every per-package tag of it exists, and does nothing when the release is already
+# there. Without the tags it fails when a package is on npm at its version (or npm
+# cannot be asked), and does nothing only when none is.
 #
 # The Version Packages PR is pushed with GITHUB_TOKEN, and GitHub starts no workflow
 # for a push made with that token, so its checks do not run on their own. Close and
@@ -44,22 +62,47 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
-concurrency: ${{ github.workflow }}-${{ github.ref }}
+# A publish in flight is never cancelled by the next push: the newer run queues.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 # Nothing at the top level: each job asks for exactly what it uses.
 permissions: {}
 
 jobs:
-  release:
-    name: version or publish
-    # A manual dispatch from another branch must not publish that branch.
+  plan:
+    name: plan
+    # A manual dispatch from another branch must not release that branch.
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout
+    outputs:
+      changesets: ${{ steps.plan.outputs.changesets }}
+      unpublished: ${{ steps.plan.outputs.unpublished }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+          no-cache: true # no bun binary cache is restored into a release job
+      - name: Decide between the Version Packages PR and publishing
+        id: plan
+        run: bun scripts/release-plan.ts
+
+  version:
+    name: version packages PR
+    needs: plan
+    if: needs.plan.outputs.changesets == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: write # version commit, release tags and GitHub releases (via the API)
+      contents: write # version commit on the changeset-release branch (via the API)
       pull-requests: write # open and update the "Version Packages" PR
-      id-token: write # npm provenance and trusted publishing (OIDC)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,47 +111,23 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
-      # Node 24 ships npm 11. Trusted publishing needs npm 11.5.1 or later; there is
-      # no npm token to fall back to.
+          no-cache: true # no bun binary cache is restored into a release job
+      # The version step runs `harness` under node, which needs Node 22 or later.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          registry-url: 'https://registry.npmjs.org'
-      - name: Require npm with trusted publishing support
-        run: |
-          npm --version
-          node -e "const [a,b,c]=process.argv[1].split('.').map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) { console.error('npm ' + process.argv[1] + ' is older than 11.5.1, which trusted publishing needs'); process.exit(1) }" "$(npm --version)"
+          package-manager-cache: false
       - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bun run test
-      - name: Create Version PR or publish
+      - name: Create or update the Version Packages PR
         id: changesets
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           version-script: bun run version-packages
-          publish-script: bun run release
           create-github-releases: false
-          push-git-tags: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          NPM_CONFIG_PROVENANCE: 'true'
-
-      # One release for the publish run, rendered from changelog/releases.json. The tag and
-      # title are the run id. It runs only when the publish step published something, and
-      # a re-run is safe. On a manual run with nothing pending (RELEASE_RECOVER) it creates
-      # a missing release for the newest run whose per-package tags exist.
-      - name: Create the GitHub release
-        if: steps.changesets.outputs.published == 'true' || (github.event_name == 'workflow_dispatch' && steps.changesets.outputs.has-changesets == 'false')
-        run: bun run release-notes release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.published-packages }}
-          RELEASE_RECOVER: ${{ steps.changesets.outputs.published != 'true' }}
 
       # changesets/action can't label the PR it opens. Its `pr-number` output is only set
-      # on a versioning run. A failure here must not fail a run that may already have
-      # published, hence continue-on-error.
+      # on a versioning run. A failure here must not fail the run, hence continue-on-error.
       - name: Label and assign the Version Packages PR
         if: steps.changesets.outputs.pr-number != ''
         continue-on-error: true
@@ -118,3 +137,63 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.changesets.outputs.pr-number }}
+
+  publish:
+    name: publish to npm
+    needs: plan
+    if: needs.plan.outputs.changesets == 'false' && (needs.plan.outputs.unpublished == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Waits here for the environment's required reviewer. The prompt appears only when
+    # a version is waiting to be published (or on a manual run with no changesets pending),
+    # never on a Version PR update.
+    environment: release
+    permissions:
+      contents: write # release tags and the GitHub release (via the API)
+      id-token: write # npm provenance and trusted publishing (OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+          no-cache: true # no bun binary cache is restored into a release job
+      # Node 24 ships npm 11. Trusted publishing needs npm 11.5.1 or later; there is
+      # no npm token to fall back to.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false # no npm cache is restored into a release job
+      - name: Require npm with trusted publishing support
+        run: |
+          npm --version
+          node -e "const [a,b,c]=process.argv[1].split('.').map(Number); if (a<11 || (a===11 && (b<5 || (b===5 && c<1)))) { console.error('npm ' + process.argv[1] + ' is older than 11.5.1, which trusted publishing needs'); process.exit(1) }" "$(npm --version)"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run test
+      - name: Publish
+        id: changesets
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          publish-script: bun run release
+          create-github-releases: false
+          push-git-tags: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          NPM_CONFIG_PROVENANCE: 'true'
+
+      # One release for the publish run, rendered from changelog/releases.json. The tag and
+      # title are the run id. It runs only when the publish step published something, and
+      # a re-run is safe. On a manual run with nothing published (RELEASE_RECOVER) it creates
+      # a missing release for the newest run whose per-package tags exist.
+      - name: Create the GitHub release
+        if: steps.changesets.outputs.published == 'true' || github.event_name == 'workflow_dispatch'
+        run: bun run release-notes release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.published-packages }}
+          RELEASE_RECOVER: ${{ steps.changesets.outputs.published != 'true' }}

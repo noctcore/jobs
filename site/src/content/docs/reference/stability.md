@@ -129,9 +129,9 @@ including the shutdown suite, run on Linux only. Run production workers on Linux
 `@noctcore/jobs` reaches 1.0 in this order: more 0.x minors for the items below, then a release
 candidate (`1.0.0-rc.N`, published on the `rc` dist-tag), then 1.0. There is no target date.
 
-1.0 waits for a real consumer to run the package in production for one release cycle: a consumer
-app, with `@Sweep` and the queues, is that consumer. The release candidate is what it runs. A problem
-found there is fixed in another release candidate, and the soak starts again for the parts it touched.
+1.0 waits for a real consumer app, using `@Sweep` and the queues, to run the package in production
+for one release cycle. The release candidate is what it runs. A problem found there is fixed in
+another release candidate, and the soak starts again for the parts it touched.
 
 The checklist, kept in sync with the tracking issue
 ([#20](https://github.com/noctcore/jobs/issues/20)):
